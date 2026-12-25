@@ -42,6 +42,7 @@ if (uni.restoreGlobal) {
   const ON_LOAD = "onLoad";
   const ON_READY = "onReady";
   const ON_UNLOAD = "onUnload";
+  const ON_REACH_BOTTOM = "onReachBottom";
   function formatAppLog(type2, filename, ...args) {
     if (uni.__log__) {
       uni.__log__(type2, filename, ...args);
@@ -74,6 +75,11 @@ if (uni.restoreGlobal) {
   );
   const onUnload = /* @__PURE__ */ createLifeCycleHook(
     ON_UNLOAD,
+    2
+    /* HookFlags.PAGE */
+  );
+  const onReachBottom = /* @__PURE__ */ createLifeCycleHook(
+    ON_REACH_BOTTOM,
     2
     /* HookFlags.PAGE */
   );
@@ -182,7 +188,8 @@ if (uni.restoreGlobal) {
     });
     return refreshPromise;
   }
-  function request({ url: url2, method = "GET", data, unwrapResult = false, header = {}, retryOnUnauthorized = true }) {
+  function request({ url: url2, method = "GET", data, unwrapResult = false, header = {}, retryOnUnauthorized = true, refreshRound = 0 }) {
+    const sentToken = authStore.token;
     return new Promise((resolve, reject) => {
       uni.request({
         url: `${API_BASE_URL}${url2}`,
@@ -196,16 +203,16 @@ if (uni.restoreGlobal) {
           ...header
         },
         success: ({ statusCode, data: body }) => {
-          if (statusCode === 401 && retryOnUnauthorized) {
-            refreshAccessToken().then(() => request({ url: url2, method, data, unwrapResult, header, retryOnUnauthorized: false })).then(resolve).catch((error2) => {
-              redirectToLogin();
-              reject(error2);
-            });
-            return;
-          }
           if (statusCode === 401) {
-            redirectToLogin();
-            reject(new Error("登录已过期，请重新登录"));
+            if (retryOnUnauthorized && refreshRound < 2) {
+              const step = sentToken && authStore.token !== sentToken ? Promise.resolve() : refreshAccessToken();
+              step.then(() => request({ url: url2, method, data, unwrapResult, header, retryOnUnauthorized, refreshRound: refreshRound + 1 })).then(resolve).catch((error2) => {
+                redirectToLogin();
+                reject(error2);
+              });
+              return;
+            }
+            reject(new Error((body == null ? void 0 : body.msg) || (body == null ? void 0 : body.message) || "请求失败"));
             return;
           }
           if (statusCode < 200 || statusCode >= 300) {
@@ -457,93 +464,37 @@ if (uni.restoreGlobal) {
       });
     });
   }
-  function exportTransactions(retried = false) {
-    const url2 = `${API_BASE_URL}/api/v1/app/bookkeeping/transactions/export`;
-    return new Promise((resolve, reject) => {
-      uni.downloadFile({
-        url: url2,
-        header: authStore.token ? { "X-App-Token": authStore.token } : {},
-        success: ({ statusCode, tempFilePath }) => {
-          if (statusCode === 401 && !retried) {
-            refreshAccessToken().then(() => exportTransactions(true)).then(resolve).catch((error2) => {
-              redirectToLogin();
-              reject(error2);
-            });
-            return;
-          }
-          if (statusCode === 401) {
-            redirectToLogin();
-            reject(new Error("登录已过期，请重新登录"));
-            return;
-          }
-          if (statusCode !== 200) {
-            reject(new Error("导出失败，请稍后重试"));
-            return;
-          }
-          uni.openDocument({
-            filePath: tempFilePath,
-            fileType: "xlsx",
-            showMenu: true,
-            success: resolve,
-            fail: () => reject(new Error("未找到可打开 Excel 文件的应用"))
-          });
-        },
-        fail: () => reject(new Error("导出失败，请检查网络连接"))
-      });
-    });
-  }
-  function importTransactions(filePath, retried = false) {
-    return new Promise((resolve, reject) => {
-      uni.uploadFile({
-        url: `${API_BASE_URL}/api/v1/app/bookkeeping/transactions/import`,
-        filePath,
-        name: "file",
-        header: {
-          Accept: "application/json",
-          ...authStore.token ? { "X-App-Token": authStore.token } : {}
-        },
-        success: ({ statusCode, data }) => {
-          let body;
-          try {
-            body = typeof data === "string" ? JSON.parse(data) : data;
-          } catch {
-            body = null;
-          }
-          if (statusCode === 401 && !retried) {
-            refreshAccessToken().then(() => importTransactions(filePath, true)).then(resolve).catch((error2) => {
-              redirectToLogin();
-              reject(error2);
-            });
-            return;
-          }
-          if (statusCode === 401) {
-            redirectToLogin();
-            reject(new Error("登录已过期，请重新登录"));
-            return;
-          }
-          if (statusCode < 200 || statusCode >= 300 || !body || body.code !== 0) {
-            reject(new Error((body == null ? void 0 : body.msg) || "导入失败，请稍后重试"));
-            return;
-          }
-          resolve(body.data);
-        },
-        fail: () => reject(new Error("导入失败，请检查网络连接"))
-      });
-    });
+  function definedQuery(query = {}) {
+    return Object.fromEntries(Object.entries(query).filter(([, value2]) => value2 !== void 0 && value2 !== null && value2 !== ""));
   }
   const appApi = {
-    register: (data) => request({ url: "/api/v1/app/register", method: "POST", data }),
     login: (data) => request({ url: "/api/v1/app/login", method: "POST", data, retryOnUnauthorized: false }),
     logout: () => request({ url: "/api/v1/app/logout", method: "POST" }),
     getMe: () => request({ url: "/api/v1/app/me" }),
     updateMe: (data) => request({ url: "/api/v1/app/me", method: "PATCH", data }),
+    sendEmailCode: (data) => request({ url: "/api/v1/app/email/verification-codes", method: "POST", data, retryOnUnauthorized: false }),
+    registerByEmail: (data) => request({ url: "/api/v1/app/register/email", method: "POST", data, retryOnUnauthorized: false }),
+    verifyResetEmail: (data) => request({ url: "/api/v1/app/password/verify", method: "POST", data, retryOnUnauthorized: false }),
+    resetPassword: (data) => request({ url: "/api/v1/app/password/reset", method: "POST", data, retryOnUnauthorized: false }),
+    changePassword: (data) => request({ url: "/api/v1/app/me/password", method: "PATCH", data }),
     listCategories: () => request({ url: "/api/v1/app/bookkeeping/categories", unwrapResult: true }),
     createCategory: (data) => request({ url: "/api/v1/app/bookkeeping/categories", method: "POST", data, unwrapResult: true }),
     updateCategory: (id, data) => request({ url: `/api/v1/app/bookkeeping/categories/${id}`, method: "PATCH", data, unwrapResult: true }),
     deleteCategory: (id) => request({ url: `/api/v1/app/bookkeeping/categories/${id}`, method: "DELETE", unwrapResult: true }),
-    listTransactions: (range2) => request({ url: "/api/v1/app/bookkeeping/transactions", data: range2, unwrapResult: true }),
+    listBudgets: () => request({ url: "/api/v1/app/bookkeeping/budgets", unwrapResult: true }),
+    saveBudget: (data) => request({ url: "/api/v1/app/bookkeeping/budgets", method: "POST", data, unwrapResult: true }),
+    deleteBudget: (id) => request({ url: `/api/v1/app/bookkeeping/budgets/${id}`, method: "DELETE", unwrapResult: true }),
+    listMonthlyReports: () => request({ url: "/api/v1/app/bookkeeping/reports", unwrapResult: true }),
+    getMonthlyReport: (id) => request({ url: `/api/v1/app/bookkeeping/reports/${id}`, unwrapResult: true }),
+    listTransactions: (query) => request({ url: "/api/v1/app/bookkeeping/transactions", data: definedQuery(query), unwrapResult: true }),
+    getExpenseStatistics: (range2) => request({ url: "/api/v1/app/bookkeeping/transactions/expense-statistics", data: range2, unwrapResult: true }),
+    listRecentCategories: (limit = 8) => request({ url: "/api/v1/app/bookkeeping/transactions/recent-categories", data: { limit }, unwrapResult: true }),
+    listRecentNotes: () => request({ url: "/api/v1/app/bookkeeping/transactions/recent-notes", unwrapResult: true }),
     getTransaction: (id) => request({ url: `/api/v1/app/bookkeeping/transactions/${id}`, unwrapResult: true }),
     getSummary: (range2) => request({ url: "/api/v1/app/bookkeeping/transactions/summary", data: range2, unwrapResult: true }),
+    listTransactionTemplates: () => request({ url: "/api/v1/app/bookkeeping/templates", unwrapResult: true }),
+    createTransactionTemplate: (data) => request({ url: "/api/v1/app/bookkeeping/templates", method: "POST", data, unwrapResult: true }),
+    deleteTransactionTemplate: (id) => request({ url: `/api/v1/app/bookkeeping/templates/${id}`, method: "DELETE", unwrapResult: true }),
     getTransactionActivityStats: () => request({ url: "/api/v1/app/bookkeeping/transactions/activity-stats", unwrapResult: true }),
     createTransaction: (data) => request({ url: "/api/v1/app/bookkeeping/transactions", method: "POST", data, unwrapResult: true }),
     updateTransaction: (id, data) => request({ url: `/api/v1/app/bookkeeping/transactions/${id}`, method: "PATCH", data, unwrapResult: true }),
@@ -551,10 +502,14 @@ if (uni.restoreGlobal) {
     chat: (data) => request({ url: "/api/v1/app/chat", method: "POST", data }),
     streamChat: (data, onToken) => streamChat(data, onToken),
     listChatConversations: () => request({ url: "/api/v1/app/chat/conversations" }),
+    deleteChatConversation: (sessionId) => request({ url: `/api/v1/app/chat/conversations/${sessionId}`, method: "DELETE" }),
     chatHistory: (sessionId) => request({ url: "/api/v1/app/chat/history", data: { sessionId } }),
     uploadImage,
-    exportTransactions,
-    importTransactions,
+    sendBindEmailCode: (data) => request({ url: "/api/v1/app/me/email/verification-codes", method: "POST", data }),
+    sendOldEmailCode: () => request({ url: "/api/v1/app/me/email/old-email/verification-codes", method: "POST" }),
+    verifyOldEmail: (data) => request({ url: "/api/v1/app/me/email/old-email/verify", method: "POST", data }),
+    bindEmail: (data) => request({ url: "/api/v1/app/me/email", method: "POST", data }),
+    sendChangePasswordCode: () => request({ url: "/api/v1/app/me/password/verification-codes", method: "POST" }),
     listCommands: () => request({ url: "/api/v1/app/command/list" })
   };
   const _export_sfc = (sfc, props2) => {
@@ -564,11 +519,11 @@ if (uni.restoreGlobal) {
     }
     return target;
   };
-  const _sfc_main$2m = {
+  const _sfc_main$2v = {
     __name: "login",
     setup(__props, { expose: __expose }) {
       __expose();
-      const form = vue.reactive({ username: "", password: "" });
+      const form = vue.reactive({ account: "", password: "" });
       const submitting = vue.ref(false);
       const loginReady = vue.ref(false);
       onShow(() => {
@@ -579,11 +534,11 @@ if (uni.restoreGlobal) {
         loginReady.value = true;
       });
       async function submit() {
-        if (!form.username || !form.password)
-          return uni.showToast({ title: "请输入用户名和密码", icon: "none" });
+        if (!form.account || !form.password)
+          return uni.showToast({ title: "请输入登录账号和密码", icon: "none" });
         submitting.value = true;
         try {
-          const result = await appApi.login(form);
+          const result = await appApi.login({ account: form.account, password: form.password });
           authStore.setLogin(result.token, result.refreshToken, result.user);
           uni.switchTab({ url: "/pages/ledger/index" });
         } catch (error2) {
@@ -595,7 +550,10 @@ if (uni.restoreGlobal) {
       function goRegister() {
         uni.navigateTo({ url: "/pages/auth/register" });
       }
-      const __returned__ = { form, submitting, loginReady, submit, goRegister, reactive: vue.reactive, ref: vue.ref, get onShow() {
+      function goForgotPassword() {
+        uni.navigateTo({ url: "/pages/auth/forgot-password" });
+      }
+      const __returned__ = { form, submitting, loginReady, submit, goRegister, goForgotPassword, reactive: vue.reactive, ref: vue.ref, get onShow() {
         return onShow;
       }, get appApi() {
         return appApi;
@@ -608,13 +566,13 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2l(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2u(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock("view", { class: "auth-page" }, [
       $setup.loginReady ? (vue.openBlock(), vue.createElementBlock(
         vue.Fragment,
         { key: 0 },
         [
-          vue.createElementVNode("view", { class: "hero" }, [
+          vue.createElementVNode("view", { class: "auth-hero" }, [
             vue.createElementVNode("text", { class: "brand" }, "美记账"),
             vue.createElementVNode("text", { class: "subtitle" }, "记录每一笔，掌控每一天")
           ]),
@@ -623,10 +581,10 @@ if (uni.restoreGlobal) {
             vue.withDirectives(vue.createElementVNode(
               "input",
               {
-                "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.username = $event),
+                "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.account = $event),
                 class: "input",
-                placeholder: "用户名",
-                maxlength: "32",
+                placeholder: "用户名 / 手机号 / 邮箱",
+                maxlength: "255",
                 "confirm-type": "next"
               },
               null,
@@ -635,7 +593,7 @@ if (uni.restoreGlobal) {
             ), [
               [
                 vue.vModelText,
-                $setup.form.username,
+                $setup.form.account,
                 void 0,
                 { trim: true }
               ]
@@ -663,6 +621,12 @@ if (uni.restoreGlobal) {
               onClick: $setup.submit
             }, "登录", 8, ["loading"]),
             vue.createElementVNode("view", { class: "footer-text" }, [
+              vue.createElementVNode("text", {
+                class: "link",
+                onClick: $setup.goForgotPassword
+              }, "忘记密码？")
+            ]),
+            vue.createElementVNode("view", { class: "footer-text" }, [
               vue.createTextVNode("还没有账号？"),
               vue.createElementVNode("text", {
                 class: "link",
@@ -676,26 +640,60 @@ if (uni.restoreGlobal) {
       )) : vue.createCommentVNode("v-if", true)
     ]);
   }
-  const PagesAuthLogin = /* @__PURE__ */ _export_sfc(_sfc_main$2m, [["render", _sfc_render$2l], ["__scopeId", "data-v-6c56cc25"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/login.vue"]]);
-  const _sfc_main$2l = {
+  const PagesAuthLogin = /* @__PURE__ */ _export_sfc(_sfc_main$2v, [["render", _sfc_render$2u], ["__scopeId", "data-v-6c56cc25"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/login.vue"]]);
+  const _sfc_main$2u = {
     __name: "register",
     setup(__props, { expose: __expose }) {
       __expose();
-      const form = vue.reactive({ username: "", phone: "", password: "" });
+      const form = vue.reactive({ email: "", code: "", password: "" });
       const confirmPassword = vue.ref("");
       const submitting = vue.ref(false);
+      const sendingCode = vue.ref(false);
+      const countdown = vue.ref(0);
+      const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      let countdownTimer = null;
+      const codeButtonText = vue.computed(() => countdown.value > 0 ? `${countdown.value}s 后重发` : "获取验证码");
+      vue.onUnmounted(stopCountdown);
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function startCountdown(seconds) {
+        countdown.value = seconds;
+        countdownTimer = setInterval(() => {
+          countdown.value -= 1;
+          if (countdown.value <= 0)
+            stopCountdown();
+        }, 1e3);
+      }
+      async function sendCode() {
+        if (!EMAIL_PATTERN.test(form.email))
+          return uni.showToast({ title: "请先填写正确的邮箱地址", icon: "none" });
+        sendingCode.value = true;
+        try {
+          await appApi.sendEmailCode({ purpose: "REGISTER", email: form.email });
+          uni.showToast({ title: "验证码已发送，请查收邮件", icon: "none" });
+          startCountdown(60);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          sendingCode.value = false;
+        }
+      }
       async function submit() {
-        if (!/^[A-Za-z0-9_]{3,32}$/.test(form.username))
-          return uni.showToast({ title: "用户名格式不正确", icon: "none" });
-        if (!/^1\d{10}$/.test(form.phone))
-          return uni.showToast({ title: "请输入正确的手机号", icon: "none" });
+        if (!EMAIL_PATTERN.test(form.email))
+          return uni.showToast({ title: "请输入正确的邮箱地址", icon: "none" });
+        if (!/^\d{6}$/.test(form.code))
+          return uni.showToast({ title: "请输入 6 位邮箱验证码", icon: "none" });
         if (form.password.length < 8)
           return uni.showToast({ title: "密码至少 8 位", icon: "none" });
         if (form.password !== confirmPassword.value)
           return uni.showToast({ title: "两次密码不一致", icon: "none" });
         submitting.value = true;
         try {
-          await appApi.register(form);
+          await appApi.registerByEmail({ email: form.email, code: form.code, password: form.password });
           uni.showToast({ title: "注册成功，请登录", icon: "success" });
           setTimeout(() => uni.navigateBack(), 600);
         } catch (error2) {
@@ -707,7 +705,11 @@ if (uni.restoreGlobal) {
       function goLogin() {
         uni.navigateBack();
       }
-      const __returned__ = { form, confirmPassword, submitting, submit, goLogin, reactive: vue.reactive, ref: vue.ref, get appApi() {
+      const __returned__ = { form, confirmPassword, submitting, sendingCode, countdown, EMAIL_PATTERN, get countdownTimer() {
+        return countdownTimer;
+      }, set countdownTimer(v2) {
+        countdownTimer = v2;
+      }, codeButtonText, stopCountdown, startCountdown, sendCode, submit, goLogin, computed: vue.computed, onUnmounted: vue.onUnmounted, reactive: vue.reactive, ref: vue.ref, get appApi() {
         return appApi;
       }, get showRequestError() {
         return showRequestError;
@@ -716,48 +718,56 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2k(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2t(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock("view", { class: "auth-page" }, [
-      vue.createElementVNode("view", { class: "hero" }, [
+      vue.createElementVNode("view", { class: "auth-hero" }, [
         vue.createElementVNode("text", { class: "brand" }, "创建账号"),
-        vue.createElementVNode("text", { class: "subtitle" }, "开始你的轻松记账之旅")
+        vue.createElementVNode("text", { class: "subtitle" }, "通过邮箱验证码完成注册")
       ]),
       vue.createElementVNode("view", { class: "form-card" }, [
-        vue.withDirectives(vue.createElementVNode(
-          "input",
-          {
-            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.username = $event),
-            class: "input",
-            placeholder: "用户名（3-32 位字母、数字或下划线）",
-            maxlength: "32",
-            "confirm-type": "next"
-          },
-          null,
-          512
-          /* NEED_PATCH */
-        ), [
-          [
-            vue.vModelText,
-            $setup.form.username,
-            void 0,
-            { trim: true }
-          ]
+        vue.createElementVNode("view", { class: "code-row" }, [
+          vue.withDirectives(vue.createElementVNode(
+            "input",
+            {
+              "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.email = $event),
+              class: "input code-input",
+              type: "email",
+              placeholder: "邮箱地址",
+              maxlength: "255",
+              "confirm-type": "next"
+            },
+            null,
+            512
+            /* NEED_PATCH */
+          ), [
+            [
+              vue.vModelText,
+              $setup.form.email,
+              void 0,
+              { trim: true }
+            ]
+          ]),
+          vue.createElementVNode("button", {
+            class: "send-button",
+            disabled: $setup.countdown > 0 || $setup.sendingCode,
+            onClick: $setup.sendCode
+          }, vue.toDisplayString($setup.codeButtonText), 9, ["disabled"])
         ]),
         vue.withDirectives(vue.createElementVNode(
           "input",
           {
-            "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.form.phone = $event),
+            "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.form.code = $event),
             class: "input form-space",
             type: "number",
-            placeholder: "手机号",
-            maxlength: "11",
+            placeholder: "邮箱验证码",
+            maxlength: "6",
             "confirm-type": "next"
           },
           null,
           512
           /* NEED_PATCH */
         ), [
-          [vue.vModelText, $setup.form.phone]
+          [vue.vModelText, $setup.form.code]
         ]),
         vue.withDirectives(vue.createElementVNode(
           "input",
@@ -792,6 +802,7 @@ if (uni.restoreGlobal) {
         ), [
           [vue.vModelText, $setup.confirmPassword]
         ]),
+        vue.createElementVNode("text", { class: "mode-tip" }, "用户名将根据邮箱自动生成，注册后可在个人信息中修改。"),
         vue.createElementVNode("button", {
           class: "primary-button submit",
           loading: $setup.submitting,
@@ -807,7 +818,237 @@ if (uni.restoreGlobal) {
       ])
     ]);
   }
-  const PagesAuthRegister = /* @__PURE__ */ _export_sfc(_sfc_main$2l, [["render", _sfc_render$2k], ["__scopeId", "data-v-3d5ab0d5"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/register.vue"]]);
+  const PagesAuthRegister = /* @__PURE__ */ _export_sfc(_sfc_main$2u, [["render", _sfc_render$2t], ["__scopeId", "data-v-3d5ab0d5"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/register.vue"]]);
+  const _sfc_main$2t = {
+    __name: "forgot-password",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const form = vue.reactive({ email: "", code: "" });
+      const verifying = vue.ref(false);
+      const sendingCode = vue.ref(false);
+      const countdown = vue.ref(0);
+      const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      let countdownTimer = null;
+      const codeButtonText = vue.computed(() => countdown.value > 0 ? `${countdown.value}s 后重发` : "获取验证码");
+      vue.onUnmounted(stopCountdown);
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function startCountdown(seconds) {
+        countdown.value = seconds;
+        countdownTimer = setInterval(() => {
+          countdown.value -= 1;
+          if (countdown.value <= 0)
+            stopCountdown();
+        }, 1e3);
+      }
+      async function sendCode() {
+        if (!EMAIL_PATTERN.test(form.email))
+          return uni.showToast({ title: "请输入正确的邮箱地址", icon: "none" });
+        sendingCode.value = true;
+        try {
+          await appApi.sendEmailCode({ purpose: "RESET_PASSWORD", email: form.email });
+          uni.showToast({ title: "若该邮箱已注册，验证码将发送至邮箱", icon: "none" });
+          startCountdown(60);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          sendingCode.value = false;
+        }
+      }
+      async function submit() {
+        if (!EMAIL_PATTERN.test(form.email))
+          return uni.showToast({ title: "请输入正确的邮箱地址", icon: "none" });
+        if (!/^\d{6}$/.test(form.code))
+          return uni.showToast({ title: "请输入 6 位邮箱验证码", icon: "none" });
+        verifying.value = true;
+        try {
+          const result = await appApi.verifyResetEmail({ email: form.email, code: form.code });
+          uni.navigateTo({ url: `/pages/auth/reset-password?ticket=${result.ticket}` });
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          verifying.value = false;
+        }
+      }
+      function goBack() {
+        uni.navigateBack({ fail: () => uni.reLaunch({ url: "/pages/auth/login" }) });
+      }
+      const __returned__ = { form, verifying, sendingCode, countdown, EMAIL_PATTERN, get countdownTimer() {
+        return countdownTimer;
+      }, set countdownTimer(v2) {
+        countdownTimer = v2;
+      }, codeButtonText, stopCountdown, startCountdown, sendCode, submit, goBack, computed: vue.computed, onUnmounted: vue.onUnmounted, reactive: vue.reactive, ref: vue.ref, get appApi() {
+        return appApi;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2s(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock("view", { class: "auth-page" }, [
+      vue.createElementVNode("view", { class: "auth-hero" }, [
+        vue.createElementVNode("text", { class: "brand" }, "找回密码"),
+        vue.createElementVNode("text", { class: "subtitle" }, "第 1 步 · 通过注册邮箱验证身份")
+      ]),
+      vue.createElementVNode("view", { class: "form-card" }, [
+        vue.withDirectives(vue.createElementVNode(
+          "input",
+          {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.email = $event),
+            class: "input",
+            type: "email",
+            placeholder: "注册邮箱",
+            maxlength: "255",
+            "confirm-type": "next"
+          },
+          null,
+          512
+          /* NEED_PATCH */
+        ), [
+          [
+            vue.vModelText,
+            $setup.form.email,
+            void 0,
+            { trim: true }
+          ]
+        ]),
+        vue.createElementVNode("view", { class: "code-row form-space" }, [
+          vue.withDirectives(vue.createElementVNode(
+            "input",
+            {
+              "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.form.code = $event),
+              class: "input code-input",
+              type: "number",
+              placeholder: "邮箱验证码",
+              maxlength: "6",
+              "confirm-type": "go",
+              onConfirm: $setup.submit
+            },
+            null,
+            544
+            /* NEED_HYDRATION, NEED_PATCH */
+          ), [
+            [vue.vModelText, $setup.form.code]
+          ]),
+          vue.createElementVNode("button", {
+            class: "send-button",
+            disabled: $setup.countdown > 0 || $setup.sendingCode,
+            onClick: $setup.sendCode
+          }, vue.toDisplayString($setup.codeButtonText), 9, ["disabled"])
+        ]),
+        vue.createElementVNode("button", {
+          class: "primary-button submit",
+          loading: $setup.verifying,
+          onClick: $setup.submit
+        }, "下一步", 8, ["loading"]),
+        vue.createElementVNode("view", { class: "footer-text" }, [
+          vue.createTextVNode("想起来了？"),
+          vue.createElementVNode("text", {
+            class: "link",
+            onClick: $setup.goBack
+          }, "返回登录")
+        ])
+      ])
+    ]);
+  }
+  const PagesAuthForgotPassword = /* @__PURE__ */ _export_sfc(_sfc_main$2t, [["render", _sfc_render$2s], ["__scopeId", "data-v-73144339"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/forgot-password.vue"]]);
+  const _sfc_main$2s = {
+    __name: "reset-password",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const form = vue.reactive({ password: "" });
+      const confirmPassword = vue.ref("");
+      const submitting = vue.ref(false);
+      const ticket = vue.ref("");
+      onLoad((options2) => {
+        ticket.value = options2.ticket || "";
+        if (!ticket.value) {
+          uni.redirectTo({ url: "/pages/auth/forgot-password" });
+        }
+      });
+      async function submit() {
+        if (form.password.length < 8)
+          return uni.showToast({ title: "密码至少 8 位", icon: "none" });
+        if (form.password !== confirmPassword.value)
+          return uni.showToast({ title: "两次密码不一致", icon: "none" });
+        submitting.value = true;
+        try {
+          await appApi.resetPassword({ ticket: ticket.value, password: form.password });
+          uni.showToast({ title: "密码已重置，请重新登录", icon: "success" });
+          setTimeout(() => uni.reLaunch({ url: "/pages/auth/login" }), 600);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          submitting.value = false;
+        }
+      }
+      const __returned__ = { form, confirmPassword, submitting, ticket, submit, reactive: vue.reactive, ref: vue.ref, get onLoad() {
+        return onLoad;
+      }, get appApi() {
+        return appApi;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2r(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock("view", { class: "auth-page" }, [
+      vue.createElementVNode("view", { class: "auth-hero" }, [
+        vue.createElementVNode("text", { class: "brand" }, "设置新密码"),
+        vue.createElementVNode("text", { class: "subtitle" }, "第 2 步 · 邮箱验证已通过")
+      ]),
+      vue.createElementVNode("view", { class: "form-card" }, [
+        vue.withDirectives(vue.createElementVNode(
+          "input",
+          {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.password = $event),
+            class: "input",
+            placeholder: "新密码（至少 8 位）",
+            password: "",
+            maxlength: "72",
+            "confirm-type": "next"
+          },
+          null,
+          512
+          /* NEED_PATCH */
+        ), [
+          [vue.vModelText, $setup.form.password]
+        ]),
+        vue.withDirectives(vue.createElementVNode(
+          "input",
+          {
+            "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.confirmPassword = $event),
+            class: "input form-space",
+            placeholder: "确认新密码",
+            password: "",
+            maxlength: "72",
+            "confirm-type": "go",
+            onConfirm: $setup.submit
+          },
+          null,
+          544
+          /* NEED_HYDRATION, NEED_PATCH */
+        ), [
+          [vue.vModelText, $setup.confirmPassword]
+        ]),
+        vue.createElementVNode("button", {
+          class: "primary-button submit",
+          loading: $setup.submitting,
+          onClick: $setup.submit
+        }, "重置密码", 8, ["loading"]),
+        vue.createElementVNode("view", { class: "footer-text" }, "票据 10 分钟内有效，过期请重新验证邮箱。")
+      ])
+    ]);
+  }
+  const PagesAuthResetPassword = /* @__PURE__ */ _export_sfc(_sfc_main$2s, [["render", _sfc_render$2r], ["__scopeId", "data-v-cb284eb7"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/auth/reset-password.vue"]]);
   const icons = {
     "uicon-level": "",
     "uicon-column-line": "",
@@ -5258,7 +5499,7 @@ if (uni.restoreGlobal) {
     params,
     loadFont
   };
-  const _sfc_main$2k = {
+  const _sfc_main$2r = {
     name: "u-icon",
     beforeCreate() {
       if (!fontUtil.params.loaded) {
@@ -5326,7 +5567,7 @@ if (uni.restoreGlobal) {
       }
     }
   };
-  function _sfc_render$2j(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2q(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
@@ -5369,7 +5610,7 @@ if (uni.restoreGlobal) {
       /* CLASS */
     );
   }
-  const __easycom_0$f = /* @__PURE__ */ _export_sfc(_sfc_main$2k, [["render", _sfc_render$2j], ["__scopeId", "data-v-1c933a9a"], ["__file", "D:/code/mechiBookkeeping/frontend/node_modules/uview-plus/components/u-icon/u-icon.vue"]]);
+  const __easycom_0$f = /* @__PURE__ */ _export_sfc(_sfc_main$2r, [["render", _sfc_render$2q], ["__scopeId", "data-v-1c933a9a"], ["__file", "D:/code/mechiBookkeeping/frontend/node_modules/uview-plus/components/u-icon/u-icon.vue"]]);
   const __vite_glob_0_47 = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
     __proto__: null,
     default: __easycom_0$f
@@ -5427,7 +5668,7 @@ if (uni.restoreGlobal) {
       description: "清爽、专注的默认外观",
       icons: { tab: ["file-text", "column-line", "chat", "account"] },
       shape: { card: "24rpx", control: "16rpx" },
-      colors: { primary: "#1677ff", primaryEnd: "#5c9dff", primarySoft: "#eaf3ff", primaryShadow: "rgba(22, 119, 255, .26)", pageBackground: "#f5f7fb", surface: "#ffffff", text: "#1d2939", textStrong: "#344054", textSecondary: "#667085", textMuted: "#98a2b3", border: "#edf0f5", chart: ["#1677ff", "#5c9dff", "#69a7ff", "#8bbcff", "#a9ceff", "#c7ddff"], tabInactive: "#8b95a7" }
+      colors: { primary: "#1677ff", primaryEnd: "#5c9dff", primarySoft: "#eaf3ff", primaryShadow: "rgba(22, 119, 255, .26)", pageBackground: "#f5f7fb", surface: "#ffffff", text: "#1d2939", textStrong: "#344054", textSecondary: "#667085", textMuted: "#98a2b3", border: "#edf0f5", chart: ["#1677ff", "#00b8a9", "#8b5cf6", "#f59e0b", "#f43f5e", "#64748b"], tabInactive: "#8b95a7", income: "#16a34a", expense: "#e11d48" }
     },
     {
       id: "forest",
@@ -5435,7 +5676,7 @@ if (uni.restoreGlobal) {
       description: "自然、平静的记录体验",
       icons: { tab: ["order", "calendar", "kefu-ermai", "setting"] },
       shape: { card: "30rpx", control: "20rpx" },
-      colors: { primary: "#159b70", primaryEnd: "#4cc38c", primarySoft: "#e7f8f0", primaryShadow: "rgba(21, 155, 112, .26)", pageBackground: "#f4faf6", surface: "#ffffff", text: "#17342a", textStrong: "#28513f", textSecondary: "#668076", textMuted: "#92a59d", border: "#e3eee8", chart: ["#159b70", "#4cc38c", "#79d4a7", "#9be3c1", "#bcebd5", "#d8f3e4"], tabInactive: "#82968d" }
+      colors: { primary: "#159b70", primaryEnd: "#4cc38c", primarySoft: "#e7f8f0", primaryShadow: "rgba(21, 155, 112, .26)", pageBackground: "#f4faf6", surface: "#ffffff", text: "#17342a", textStrong: "#28513f", textSecondary: "#668076", textMuted: "#92a59d", border: "#e3eee8", chart: ["#159b70", "#3b82f6", "#f59e0b", "#8b5cf6", "#e5484d", "#64748b"], tabInactive: "#82968d", income: "#0e8f68", expense: "#d94f5c" }
     },
     {
       id: "sunset",
@@ -5443,7 +5684,7 @@ if (uni.restoreGlobal) {
       description: "温暖、积极的消费洞察",
       icons: { tab: ["tags", "integral", "chat", "account"] },
       shape: { card: "18rpx", control: "12rpx" },
-      colors: { primary: "#ef7a32", primaryEnd: "#f7ad55", primarySoft: "#fff1e7", primaryShadow: "rgba(239, 122, 50, .26)", pageBackground: "#fff8f3", surface: "#ffffff", text: "#3b2a21", textStrong: "#5c4030", textSecondary: "#846b5d", textMuted: "#ab968a", border: "#f5e8df", chart: ["#ef7a32", "#f7ad55", "#f6be79", "#f9cf9b", "#fbe0bb", "#fcebd5"], tabInactive: "#9b8a7e" }
+      colors: { primary: "#ef7a32", primaryEnd: "#f7ad55", primarySoft: "#fff1e7", primaryShadow: "rgba(239, 122, 50, .26)", pageBackground: "#fff8f3", surface: "#ffffff", text: "#3b2a21", textStrong: "#5c4030", textSecondary: "#846b5d", textMuted: "#ab968a", border: "#f5e8df", chart: ["#ef7a32", "#3b82f6", "#10b981", "#8b5cf6", "#e5484d", "#64748b"], tabInactive: "#9b8a7e", income: "#1d9a6c", expense: "#e05252" }
     },
     {
       id: "blossom",
@@ -5451,7 +5692,7 @@ if (uni.restoreGlobal) {
       description: "柔和、轻盈的日常记账",
       icons: { tab: ["list-dot", "heart", "chat", "star"] },
       shape: { card: "32rpx", control: "22rpx" },
-      colors: { primary: "#e85d8c", primaryEnd: "#f28bb0", primarySoft: "#fff0f5", primaryShadow: "rgba(232, 93, 140, .26)", pageBackground: "#fff7fa", surface: "#ffffff", text: "#3b202b", textStrong: "#5b3141", textSecondary: "#8a6572", textMuted: "#b395a0", border: "#f6e3ea", chart: ["#e85d8c", "#f28bb0", "#f5acc5", "#ef78a2", "#f8c6d8", "#fbe0e9"], tabInactive: "#a48b95" }
+      colors: { primary: "#e85d8c", primaryEnd: "#f28bb0", primarySoft: "#fff0f5", primaryShadow: "rgba(232, 93, 140, .26)", pageBackground: "#fff7fa", surface: "#ffffff", text: "#3b202b", textStrong: "#5b3141", textSecondary: "#8a6572", textMuted: "#b395a0", border: "#f6e3ea", chart: ["#e85d8c", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#14b8a6"], tabInactive: "#a48b95", income: "#2fa87a", expense: "#e05a75" }
     },
     {
       id: "kitty",
@@ -5502,7 +5743,7 @@ if (uni.restoreGlobal) {
       },
       icons: { tab: ["order", "integral", "chat", "heart"] },
       shape: { card: "36rpx", control: "24rpx" },
-      colors: { primary: "#f59e42", primaryEnd: "#fcc675", primarySoft: "#fdf3e2", primaryShadow: "rgba(245, 158, 66, .26)", pageBackground: "#fdf8ef", surface: "#ffffff", text: "#3d2c1e", textStrong: "#5c4530", textSecondary: "#8a7460", textMuted: "#b5a18c", border: "#f1e6d4", chart: ["#f59e42", "#fcc675", "#feddab", "#d98a3f", "#b9743a", "#8f5a2e"], tabInactive: "#a99a87" }
+      colors: { primary: "#f59e42", primaryEnd: "#fcc675", primarySoft: "#fdf3e2", primaryShadow: "rgba(245, 158, 66, .26)", pageBackground: "#fdf8ef", surface: "#ffffff", text: "#3d2c1e", textStrong: "#5c4530", textSecondary: "#8a7460", textMuted: "#b5a18c", border: "#f1e6d4", chart: ["#f59e42", "#5ba8f5", "#9b7ce8", "#4fb989", "#ee7ea9", "#8c9bab"], tabInactive: "#a99a87", income: "#4f9e5f", expense: "#e2604a" }
     },
     {
       id: "violet",
@@ -5511,7 +5752,7 @@ if (uni.restoreGlobal) {
       dark: true,
       icons: { tab: ["home", "column-line", "chat", "setting"] },
       shape: { card: "20rpx", control: "14rpx" },
-      colors: { primary: "#9c6cff", primaryEnd: "#c28cff", primarySoft: "#2b2340", primaryShadow: "rgba(156, 108, 255, .34)", pageBackground: "#181422", surface: "#251f33", text: "#f5f0ff", textStrong: "#e4d9f6", textSecondary: "#b8aacd", textMuted: "#9184a7", border: "#382f4b", chart: ["#9c6cff", "#c28cff", "#d7adff", "#a98ae6", "#785bb2", "#563f86"], tabInactive: "#9d91b2" }
+      colors: { primary: "#9c6cff", primaryEnd: "#c28cff", primarySoft: "#2b2340", primaryShadow: "rgba(156, 108, 255, .34)", pageBackground: "#181422", surface: "#251f33", text: "#f5f0ff", textStrong: "#e4d9f6", textSecondary: "#b8aacd", textMuted: "#9184a7", border: "#382f4b", chart: ["#9c6cff", "#22d3ee", "#f472b6", "#4ade80", "#fbbf24", "#94a3b8"], tabInactive: "#9d91b2", income: "#4ade80", expense: "#fb7185" }
     },
     {
       id: "obsidian",
@@ -5520,7 +5761,7 @@ if (uni.restoreGlobal) {
       dark: true,
       icons: { tab: ["rmb-circle", "integral", "kefu-ermai", "account"] },
       shape: { card: "12rpx", control: "8rpx" },
-      colors: { primary: "#d9a648", primaryEnd: "#f2cd7b", primarySoft: "#2e2716", primaryShadow: "rgba(217, 166, 72, .3)", pageBackground: "#141210", surface: "#211d17", text: "#f3ecdd", textStrong: "#e7ddc6", textSecondary: "#b0a68c", textMuted: "#847a63", border: "#332d21", chart: ["#d9a648", "#f2cd7b", "#b8873a", "#8f6a2b", "#f4dfa4", "#6e5522"], tabInactive: "#8a8171" }
+      colors: { primary: "#d9a648", primaryEnd: "#f2cd7b", primarySoft: "#2e2716", primaryShadow: "rgba(217, 166, 72, .3)", pageBackground: "#141210", surface: "#211d17", text: "#f3ecdd", textStrong: "#e7ddc6", textSecondary: "#b0a68c", textMuted: "#847a63", border: "#332d21", chart: ["#d9a648", "#4fb6e8", "#66c79a", "#e07a9b", "#a78bfa", "#9a9482"], tabInactive: "#8a8171", income: "#9ad0a8", expense: "#f0968c" }
     }
   ];
   const DEFAULT_THEME_ID = THEMES[0].id;
@@ -5532,6 +5773,10 @@ if (uni.restoreGlobal) {
     kitty: "hue-rotate(183deg) saturate(.8) brightness(.96)",
     violet: "hue-rotate(46deg) saturate(.75) brightness(1.28)",
     obsidian: "hue-rotate(-170deg) saturate(.6) brightness(1.06)"
+  };
+  const ELEVATIONS = {
+    light: ["0 2rpx 8rpx rgba(16, 24, 40, .05)", "0 10rpx 30rpx rgba(36, 58, 99, .07)", "0 18rpx 44rpx rgba(36, 58, 99, .16)"],
+    dark: ["0 2rpx 8rpx rgba(0, 0, 0, .32)", "0 10rpx 30rpx rgba(0, 0, 0, .45)", "0 18rpx 44rpx rgba(0, 0, 0, .6)"]
   };
   const resolveTheme = (id) => THEMES.find((theme) => theme.id === id) || THEMES[0];
   function cssVariables(theme) {
@@ -5552,6 +5797,12 @@ if (uni.restoreGlobal) {
       "--theme-border": colors.border,
       "--theme-tab-inactive": colors.tabInactive,
       "--theme-tab-active-icon-filter": TAB_ACTIVE_ICON_FILTERS[theme.id],
+      "--theme-income": colors.income,
+      "--theme-expense": colors.expense,
+      "--theme-on-primary": "#ffffff",
+      "--elev-1": ELEVATIONS[theme.dark ? "dark" : "light"][0],
+      "--elev-2": ELEVATIONS[theme.dark ? "dark" : "light"][1],
+      "--elev-3": ELEVATIONS[theme.dark ? "dark" : "light"][2],
       "--theme-chart-1": colors.chart[0],
       "--theme-chart-2": colors.chart[1],
       "--theme-chart-3": colors.chart[2],
@@ -5596,7 +5847,7 @@ if (uni.restoreGlobal) {
           }
         }
       } catch (error2) {
-        formatAppLog("log", "at stores/theme.js:179", "[theme] decorView status bar update failed:", error2);
+        formatAppLog("log", "at stores/theme.js:191", "[theme] decorView status bar update failed:", error2);
       }
     } else {
       try {
@@ -5664,6 +5915,158 @@ if (uni.restoreGlobal) {
       applyStatusBar(this.currentTheme);
     }
   });
+  const ICONS = {
+    bowl: '<path d="M4 12h16a8 8 0 0 1-16 0Z"/><path d="M9.5 8.5c0-1.4 1-1.4 1-2.8"/><path d="M13.5 8.5c0-1.4 1-1.4 1-2.8"/>',
+    takeout: '<path d="M7 8.5h10l-1.2 11a1.6 1.6 0 0 1-1.6 1.4H9.8a1.6 1.6 0 0 1-1.6-1.4L7 8.5Z"/><path d="M6 8.5 8 4.5h8l2 4"/><path d="M10.5 12.5l3 3M13.5 12.5l-3 3"/>',
+    noodles: '<path d="M4 12h16a8 8 0 0 1-16 0Z"/><path d="M8 12V5.5M12 12V4.5M16 12V5.5"/>',
+    tray: '<rect x="4" y="10" width="16" height="5" rx="2.5"/><path d="M8 10V8.5M12 10V7M16 10V8.5"/><path d="M6 18.5h12"/>',
+    soda: '<path d="M7.5 8h9l-1 10.5a1.8 1.8 0 0 1-1.8 1.5h-3.4a1.8 1.8 0 0 1-1.8-1.5L7.5 8Z"/><path d="M12 8l3.5-4.5"/><path d="M8.3 12.5h7.4"/>',
+    coffee: '<path d="M5 9h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5V9Z"/><path d="M16 10.5h1.6a2.6 2.6 0 0 1 0 5.2H16"/><path d="M8.5 3.5c0 1.2 1 1.2 1 2.4M12.5 3.5c0 1.2 1 1.2 1 2.4"/>',
+    candy: '<circle cx="12" cy="12" r="4.2"/><path d="M8 10 4.5 8v8L8 14M16 10l3.5-2v8L16 14"/>',
+    teapot: '<path d="M6 10h9a4 4 0 0 1 4 4v3.5a1.5 1.5 0 0 1-1.5 1.5h-9A2.5 2.5 0 0 1 6 16.5V10Z"/><path d="M6 11H4.5a2 2 0 0 0 0 4H6"/><path d="M9.5 10c0-1.8 1.2-2.8 3-2.8"/>',
+    apple: '<path d="M12 7.5c-3.2-.6-5.5 1.4-5.5 4.9 0 3.4 2.2 7.1 4.6 7.1.6 0 1.2-.2 1.9-.2s1.3.2 1.9.2c2.4 0 4.6-3.7 4.6-7.1 0-3.5-2.3-5.5-5.5-4.9"/><path d="M12 7.5c-.3-2 .8-3.3 2.8-3.9"/>',
+    leaf: '<path d="M12 20c0-6 2-10 8-12-1 7-4 10-8 12Z"/><path d="M12 20c0-4.5-1.5-7.5-6-9 .8 5 2.8 7.8 6 9Z"/>',
+    basket: '<path d="M5 10h14l-1.3 8.2a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8L5 10Z"/><path d="M8.5 10 12 4l3.5 6"/><path d="M9.5 13.5v3M14.5 13.5v3"/>',
+    bag: '<path d="M5.5 8.5h13L17.4 19a1.7 1.7 0 0 1-1.7 1.5H8.3A1.7 1.7 0 0 1 6.6 19L5.5 8.5Z"/><path d="M9 11V6.8a3 3 0 0 1 6 0V11"/>',
+    bottle: '<path d="M10 3.5h4v3l1.8 2.6c.5.7.7 1.5.7 2.3V19a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 7.5 19v-7.6c0-.8.2-1.6.7-2.3L10 6.5v-3Z"/><path d="M7.5 13.5h9"/>',
+    car: '<path d="M4.5 15.5 5.7 11a2 2 0 0 1 2-1.5h8.6a2 2 0 0 1 2 1.5l1.2 4.5V19h-2.3v-1.8H6.8V19H4.5v-3.5Z"/><path d="M6.8 12.8h10.4"/><path d="M7.6 15.4h.01"/><path d="M16.4 15.4h.01"/>',
+    taxi: '<path d="M5 15.5 6 11.8a1.8 1.8 0 0 1 1.7-1.3h8.6a1.8 1.8 0 0 1 1.7 1.3l1 3.7V19h-2v-1.5H7V19H5v-3.5Z"/><path d="M10 10.5V9a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5"/>',
+    fuel: '<path d="M6 20V5.5A1.5 1.5 0 0 1 7.5 4h5A1.5 1.5 0 0 1 14 5.5V20"/><path d="M4.5 20H15.5"/><path d="M6 11h8"/><path d="M14 8.5h1.5a2 2 0 0 1 2 2V16a1.5 1.5 0 0 0 3 0V9.5L18.5 7"/>',
+    parking: '<rect x="4.5" y="4.5" width="15" height="15" rx="3"/><path d="M10 16.5v-9h2.8a2.6 2.6 0 0 1 0 5.2H10"/>',
+    shirt: '<path d="M8.5 4.5 4.5 6.8 6 9.8l2-1v10.7h8V8.8l2 1 1.5-3-4-2.3a3.5 3.5 0 0 1-7 0Z"/>',
+    hanger: '<path d="M12 7.5a2 2 0 1 1 2-2"/><path d="M12 7.5 4.5 13a1.8 1.8 0 0 0 1.1 3.3h12.8A1.8 1.8 0 0 0 19.5 13L12 7.5Z"/>',
+    lipstick: '<path d="M9.5 10.5h5V19a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-8.5Z"/><path d="M10.5 10.5V5l3.5-1.5v7"/><path d="M8.5 20h7"/>',
+    mirror: '<ellipse cx="12" cy="10" rx="5.5" ry="6.5"/><path d="M9.5 19h5M12 16.5v2.5"/>',
+    lotion: '<path d="M9 8.5h6V19a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 19V8.5Z"/><path d="M10.5 8.5V6h3v2.5"/><path d="M13.5 4.5h3.5"/>',
+    ball: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M3.5 12h17"/><path d="M6 6c3.5 3.5 8.5 3.5 12 0M6 18c3.5-3.5 8.5-3.5 12 0"/>',
+    dumbbell: '<path d="M7.5 8.5v7M4.5 10v4M16.5 8.5v7M19.5 10v4M7.5 12h9"/>',
+    ticket: '<path d="M4 9V7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5V9a3 3 0 0 0 0 6v1.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5V15a3 3 0 0 0 0-6Z"/><path d="M14.5 7v10"/>',
+    gamepad: '<path d="M7 7.5h10a4.5 4.5 0 0 1 4.4 5.4l-.6 3a2.6 2.6 0 0 1-4.6 1L14.6 15H9.4l-1.6 1.9a2.6 2.6 0 0 1-4.6-1l-.6-3A4.5 4.5 0 0 1 7 7.5Z"/><path d="M8 10.2v3M6.5 11.7h3"/><path d="M15.8 10.8h.01"/><path d="M17.8 12.8h.01"/>',
+    clapper: '<rect x="4" y="10" width="16" height="9" rx="1.5"/><path d="M4 10 5.2 6l14.8 2-.6 2"/><path d="M8.8 6.6 7.6 9.8M13 7.2l-1.2 3.2"/>',
+    plane: '<path d="M20 4.5 4.5 11l5 1.8 1.8 5L20 4.5Z"/><path d="M9.5 12.8 20 4.5"/>',
+    suitcase: '<rect x="5" y="7.5" width="14" height="13" rx="2"/><path d="M9.5 7.5V5.5a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v2"/><path d="M9 11v6M15 11v6"/>',
+    bed: '<path d="M4 18.5V7"/><path d="M4 15.5h16v3"/><path d="M4 12.5h6.5a3.5 3.5 0 0 1 3.5 3"/>',
+    building: '<rect x="5" y="4" width="14" height="16.5" rx="1.2"/><path d="M8.5 8h2M13.5 8h2M8.5 11.5h2M13.5 11.5h2M10 20.5v-4h4v4"/>',
+    home: '<path d="M4 11.5 12 4.8l8 6.7"/><path d="M6.3 10v10h11.4V10"/><path d="M10.2 20v-5.2h3.6V20"/>',
+    sofa: '<path d="M6 10.5V8.5A2.5 2.5 0 0 1 8.5 6h7A2.5 2.5 0 0 1 18 8.5v2"/><path d="M6 10.5a2.25 2.25 0 0 0-2.25 2.25V16A1.5 1.5 0 0 0 5.25 17.5h13.5A1.5 1.5 0 0 0 20.25 16v-3.25A2.25 2.25 0 0 0 18 10.5a2.25 2.25 0 0 0-2.25 2.25V13h-7.5v-.25A2.25 2.25 0 0 0 6 10.5Z"/><path d="M6.5 17.5V19M17.5 17.5V19"/>',
+    key: '<circle cx="8" cy="14.5" r="3.5"/><path d="M10.5 12 19 3.5M15.5 7l2.5 2.5M13 9.5l2 2"/>',
+    paw: '<circle cx="7.2" cy="9.3" r="1.5"/><circle cx="10.9" cy="6.8" r="1.5"/><circle cx="15" cy="7.3" r="1.5"/><circle cx="17.8" cy="10.3" r="1.4"/><path d="M12.3 11.5c2.7 0 4.9 2.1 4.9 4.4 0 1.6-1.2 2.7-2.8 2.7-1 0-1.5-.4-2.1-.4s-1.1.4-2.1.4c-1.6 0-2.8-1.1-2.8-2.7 0-2.3 2.2-4.4 4.9-4.4Z"/>',
+    hospital: '<rect x="4.5" y="6" width="15" height="14" rx="1.5"/><path d="M12 10v6M9 13h6"/><path d="M9.5 6V4h5v2"/>',
+    medical: '<path d="M9.5 4h5v5.5H20v5h-5.5V20h-5v-5.5H4v-5h5.5V4Z"/>',
+    pulse: '<path d="M20 11.5c0 4-3.6 6.8-8 9.5-4.4-2.7-8-5.5-8-9.5a4.6 4.6 0 0 1 8-3.1 4.6 4.6 0 0 1 8 3.1Z"/><path d="M6.5 11.5h3l1.5-2.5 2 5 1.5-2.5h3"/>',
+    book: '<path d="M12 6.8C10.4 5.2 8.3 4.7 4.5 4.7v13.6c3.8 0 5.9.5 7.5 2.1 1.6-1.6 3.7-2.1 7.5-2.1V4.7c-3.8 0-5.9.5-7.5 2.1Z"/><path d="M12 6.8v13.6"/>',
+    cap: '<path d="M2.8 9.7 12 5.2l9.2 4.5L12 14.2 2.8 9.7Z"/><path d="M6.8 11.8v4.4c3.4 1.9 7 1.9 10.4 0v-4.4"/><path d="M21.2 9.7v4.8"/>',
+    news: '<path d="M4 5.5h13V18a1.5 1.5 0 0 0 1.5 1.5H5.5A1.5 1.5 0 0 1 4 18V5.5Z"/><path d="M17 9h2.5v9a1.5 1.5 0 0 1-1.5 1.5"/><path d="M7 9h7M7 12.5h7M7 16h4"/>',
+    balloon: '<path d="M12 3.8a5.2 5.2 0 0 1 5.2 5.2c0 3.1-2.3 5.7-5.2 5.7S6.8 12.1 6.8 9A5.2 5.2 0 0 1 12 3.8Z"/><path d="M12 14.7l-1.3 5h2.6l-1.3-5Z"/>',
+    cube: '<path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Z"/><path d="M4 8l8 4.5L20 8M12 12.5v8"/>',
+    hongbao: '<rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M5 7.8c2.3 2.6 11.7 2.6 14 0"/><circle cx="12" cy="12.5" r="1.7"/>',
+    coins: '<ellipse cx="12" cy="6.5" rx="6" ry="2.5"/><path d="M6 6.5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5"/><path d="M6 11.5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5"/>',
+    gift: '<rect x="4" y="8.5" width="16" height="11.5" rx="1.5"/><path d="M12 8.5V20M4 13.2h16"/><path d="M12 8.5C8.5 8.5 7 7.3 7 5.7 7 4.5 8 3.7 9.1 3.7c1.5 0 2.9 2.3 2.9 4.8Zm0 0c3.5 0 5-1.2 5-2.8 0-1.2-1-2-2.1-2-1.5 0-2.9 2.3-2.9 4.8Z"/>',
+    people: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M15.5 14.2c2.4.3 4.2 1.9 4.9 4.8"/>',
+    cheers: '<path d="M5 4h5.5l-.4 4.5a2.4 2.4 0 0 1-4.7 0L5 4Z"/><path d="M7.75 11v4.5M6 16.5h3.5"/><path d="M13.5 4H19l-.4 4.5a2.4 2.4 0 0 1-4.7 0L13.5 4Z"/><path d="M16.25 11v4.5M14.5 16.5H18"/>',
+    wine: '<path d="M8 3.8h8l-.7 6.3a3.3 3.3 0 0 1-6.6 0L8 3.8Z"/><path d="M12 13.4v5.6"/><path d="M8.8 20.2h6.4"/>',
+    bulb: '<path d="M12 3.5a6 6 0 0 1 3.4 10.9c-.6.5-.9 1.2-.9 2v.6h-5v-.6c0-.8-.3-1.5-.9-2A6 6 0 0 1 12 3.5Z"/><path d="M10 20.5h4"/>',
+    chat: '<path d="M12 4.5c-4.7 0-8.5 3.2-8.5 7.2 0 2.3 1.2 4.3 3.2 5.6L6 20.5l3.4-1.6c.8.2 1.7.3 2.6.3 4.7 0 8.5-3.2 8.5-7.5S16.7 4.5 12 4.5Z"/>',
+    phone: '<rect x="7" y="3.5" width="10" height="17" rx="2"/><path d="M10.8 17.5h2.4"/>',
+    wifi: '<path d="M4 9.8a12.5 12.5 0 0 1 16 0"/><path d="M7 13.2a8 8 0 0 1 10 0"/><path d="M10 16.5a4 4 0 0 1 4 0"/><path d="M12 19.3h.01"/>',
+    globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5s-1.3 6.2-3.8 8.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5Z"/>',
+    tag: '<path d="M4 11.8V5a1 1 0 0 1 1-1h6.8L20 12.2 12.2 20 4 11.8Z"/><path d="M8.5 8.5h.01"/>',
+    wallet: '<path d="M6.5 6.5V5.6A1.6 1.6 0 0 1 8.1 4h9.4"/><rect x="3.5" y="6.5" width="17" height="13" rx="2"/><path d="M14.8 11.5h5.7v3h-5.7a1.5 1.5 0 0 1 0-3Z"/>',
+    cash: '<rect x="3.5" y="7" width="17" height="10" rx="1.5"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 10v.01M17.5 14v.01"/>',
+    percent: '<path d="M18.5 5.5l-13 13"/><circle cx="7.3" cy="7.3" r="2.3"/><circle cx="16.7" cy="16.7" r="2.3"/>',
+    pie: '<path d="M12 4a8 8 0 1 0 8 8h-8V4Z"/><path d="M14.5 3.8A8 8 0 0 1 20.2 9.5H14.5V3.8Z"/>',
+    chart: '<path d="M4 19.5h16"/><path d="M7.5 16v-4.5M12 16V7.5M16.5 16v-7"/>',
+    trend: '<path d="M4 17.5 10 11l3.5 3.5L20 8"/><path d="M15.5 8H20v4.5"/>',
+    candles: '<path d="M7 4.5V9M7 17v2.5M17 3.5V7M17 15v4.5"/><rect x="5" y="9" width="4" height="8" rx="1"/><rect x="15" y="7" width="4" height="8" rx="1"/>',
+    sprout: '<path d="M12 20v-7"/><path d="M12 13c0-3.5-2.5-6-6.5-6C5.5 10.5 8 13 12 13Z"/><path d="M12 11.5c0-3 2.2-5 5.8-5 0 3-2.3 5-5.8 5"/>',
+    bank: '<path d="M4 9.8 12 4.5l8 5.3H4Z"/><path d="M6 9.8v6.4M10 9.8v6.4M14 9.8v6.4M18 9.8v6.4"/><path d="M4.5 19.5h15"/>',
+    piggy: '<path d="M6.5 11.5c0-3 2.8-5 6.3-5 3.2 0 5.7 1.7 6.2 4.2h1.5v3.8h-1.8a5.6 5.6 0 0 1-1.7 2.2V19h-2.5l-.4-1.2a9.4 9.4 0 0 1-3.2 0L10.4 19H8v-2.4c-1-.9-1.5-2-1.5-3.2v-1.9Z"/><path d="M9.5 8.5h3"/>',
+    refund: '<path d="M3.5 4v5h5"/><path d="M4.4 9a8.2 8.2 0 1 0 2-4.2L3.5 7"/>',
+    receipt: '<path d="M6 3.5h12V20l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 20V3.5Z"/><path d="M9 8.5h6M9 12h6"/>',
+    briefcase: '<rect x="3.5" y="7.5" width="17" height="12.5" rx="2"/><path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5"/><path d="M3.5 12.5h17"/>',
+    laptop: '<rect x="5" y="5.5" width="14" height="10" rx="1.5"/><path d="M3.5 18.5h17"/>',
+    pin: '<path d="M12 20.8S5.5 15.5 5.5 10.7a6.5 6.5 0 0 1 13 0c0 4.8-6.5 10.1-6.5 10.1Z"/><circle cx="12" cy="10.5" r="2.3"/>',
+    card: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M3.5 10h17"/><path d="M7 14.5h4"/>'
+  };
+  const EXPENSE_ICON_KEYS = {
+    餐饮: "bowl",
+    外卖: "takeout",
+    吃饭: "noodles",
+    食堂: "tray",
+    饮料: "soda",
+    饮品: "soda",
+    咖啡: "coffee",
+    茶: "teapot",
+    零食: "candy",
+    水果: "apple",
+    蔬菜: "leaf",
+    买菜: "basket",
+    购物: "bag",
+    日用: "bottle",
+    交通: "car",
+    出行: "car",
+    打车: "taxi",
+    加油: "fuel",
+    停车: "parking",
+    服饰: "shirt",
+    衣服: "hanger",
+    美容: "lipstick",
+    化妆: "mirror",
+    护肤: "lotion",
+    运动: "ball",
+    健身: "dumbbell",
+    娱乐: "ticket",
+    游戏: "gamepad",
+    电影: "clapper",
+    旅行: "plane",
+    旅游: "suitcase",
+    酒店: "bed",
+    通讯: "chat",
+    话费: "phone",
+    流量: "wifi",
+    网费: "globe",
+    水电: "bulb",
+    物业: "building",
+    房租: "key",
+    居住: "home",
+    家居: "sofa",
+    宠物: "paw",
+    看病: "hospital",
+    医疗: "medical",
+    保健: "pulse",
+    学习: "book",
+    教育: "cap",
+    书报: "news",
+    亲子: "balloon",
+    玩具: "cube",
+    红包: "hongbao",
+    礼金: "coins",
+    礼物: "gift",
+    社交: "people",
+    请客: "cheers",
+    烟酒: "wine",
+    其他: "tag"
+  };
+  const INCOME_ICON_KEYS = {
+    工资: "wallet",
+    奖金: "cash",
+    提成: "percent",
+    分红: "pie",
+    理财: "chart",
+    投资: "trend",
+    股票: "candles",
+    基金: "sprout",
+    利息: "bank",
+    存款: "piggy",
+    退款: "refund",
+    报销: "receipt",
+    兼职: "briefcase",
+    副业: "laptop",
+    跑腿: "pin",
+    红包收: "hongbao",
+    转账: "card",
+    其他: "tag"
+  };
   const EXPENSE_ICONS = {
     餐饮: "🍱",
     外卖: "🥡",
@@ -5743,6 +6146,33 @@ if (uni.restoreGlobal) {
     转账: "💳",
     其他: "💵"
   };
+  function resolveIconKey(name2, type2) {
+    if (!name2)
+      return "tag";
+    const table = type2 === "INCOME" ? INCOME_ICON_KEYS : EXPENSE_ICON_KEYS;
+    if (table[name2])
+      return table[name2];
+    const lower = String(name2).toLowerCase();
+    for (const [key, icon] of Object.entries(table)) {
+      if (key.length >= 2 && lower.includes(key.toLowerCase()))
+        return icon;
+    }
+    return "tag";
+  }
+  const svgCache = /* @__PURE__ */ new Map();
+  function categoryIconSrc(name2, type2, color2, iconKey) {
+    const cacheKey = `${type2}|${name2}|${iconKey || ""}|${color2}`;
+    if (svgCache.has(cacheKey))
+      return svgCache.get(cacheKey);
+    const key = iconKey && ICONS[iconKey] ? iconKey : resolveIconKey(name2, type2);
+    const content = ICONS[key] || ICONS.tag;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color2}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${content}</svg>`;
+    const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    svgCache.set(cacheKey, uri);
+    return uri;
+  }
+  const EXPENSE_ICON_KEY_LIST = [...new Set(Object.values(EXPENSE_ICON_KEYS))];
+  const INCOME_ICON_KEY_LIST = [...new Set(Object.values(INCOME_ICON_KEYS))];
   function categoryIcon(name2, type2) {
     if (!name2)
       return type2 === "INCOME" ? "＋" : "◌";
@@ -5765,7 +6195,41 @@ if (uni.restoreGlobal) {
   function buildCategoryMap(categories) {
     return new Map(categories.map((c2) => [`${c2.source}:${c2.id}`, c2]));
   }
-  const _sfc_main$2j = {
+  const _sfc_main$2q = {
+    __name: "index",
+    props: {
+      name: { type: String, default: "" },
+      type: { type: String, default: "EXPENSE" },
+      size: { type: Number, default: 44 },
+      color: { type: String, default: "" },
+      iconKey: { type: String, default: "" }
+    },
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const props2 = __props;
+      const src = vue.computed(() => categoryIconSrc(props2.name, props2.type, props2.color || themeStore.currentTheme.colors.textSecondary, props2.iconKey));
+      const emoji = vue.computed(() => categoryIcon(props2.name, props2.type));
+      const __returned__ = { props: props2, src, emoji, computed: vue.computed, get themeStore() {
+        return themeStore;
+      }, get categoryIcon() {
+        return categoryIcon;
+      }, get categoryIconSrc() {
+        return categoryIconSrc;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2p(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock("image", {
+      class: "category-line-icon",
+      src: $setup.src,
+      style: vue.normalizeStyle({ width: $props.size + "rpx", height: $props.size + "rpx" }),
+      mode: "aspectFit"
+    }, null, 12, ["src"]);
+  }
+  const CategoryIcon = /* @__PURE__ */ _export_sfc(_sfc_main$2q, [["render", _sfc_render$2p], ["__scopeId", "data-v-77711bcc"], ["__file", "D:/code/mechiBookkeeping/frontend/src/category-icon/index.vue"]]);
+  const _sfc_main$2p = {
     __name: "index",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -5823,7 +6287,7 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2i(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2o(_ctx, _cache, $props, $setup, $data, $options) {
     const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       "view",
@@ -5845,6 +6309,7 @@ if (uni.restoreGlobal) {
             return vue.createElementVNode("view", {
               key: tab.pagePath,
               class: vue.normalizeClass(["tab-item", { active: $setup.selected === tab.pagePath }]),
+              "aria-label": tab.text,
               onClick: ($event) => $setup.switchTab(tab)
             }, [
               vue.createElementVNode("view", { class: "tab-icon-wrap" }, [
@@ -5856,8 +6321,8 @@ if (uni.restoreGlobal) {
                 }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
                 vue.createVNode(_component_u_icon, {
                   name: $setup.themeStore.currentTheme.icons.tab[index2],
-                  size: 23,
-                  color: $setup.selected === tab.pagePath ? $setup.themeStore.currentTheme.colors.primary : $setup.themeStore.currentTheme.colors.tabInactive
+                  size: 22,
+                  color: $setup.selected === tab.pagePath ? "#ffffff" : $setup.themeStore.currentTheme.colors.tabInactive
                 }, null, 8, ["name", "color"])
               ]),
               vue.createElementVNode(
@@ -5867,7 +6332,7 @@ if (uni.restoreGlobal) {
                 1
                 /* TEXT */
               )
-            ], 10, ["onClick"]);
+            ], 10, ["aria-label", "onClick"]);
           }),
           64
           /* STABLE_FRAGMENT */
@@ -5877,9 +6342,10 @@ if (uni.restoreGlobal) {
       /* STYLE */
     );
   }
-  const CustomTabBar = /* @__PURE__ */ _export_sfc(_sfc_main$2j, [["render", _sfc_render$2i], ["__scopeId", "data-v-3ac3557a"], ["__file", "D:/code/mechiBookkeeping/frontend/src/custom-tab-bar/index.vue"]]);
+  const CustomTabBar = /* @__PURE__ */ _export_sfc(_sfc_main$2p, [["render", _sfc_render$2o], ["__scopeId", "data-v-3ac3557a"], ["__file", "D:/code/mechiBookkeeping/frontend/src/custom-tab-bar/index.vue"]]);
+  const PAGE_SIZE$1 = 30;
   const CACHE_TTL = 30 * 1e3;
-  const _sfc_main$2i = {
+  const _sfc_main$2o = {
     __name: "index",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -5888,7 +6354,23 @@ if (uni.restoreGlobal) {
       const summary = vue.reactive({ incomeTotal: 0, expenseTotal: 0, netAmount: 0 });
       const categories = vue.ref([]);
       const transactions = vue.ref([]);
+      const totalCount = vue.ref(0);
+      const nextCursor = vue.ref(null);
       const loading = vue.ref(false);
+      const loadingMore = vue.ref(false);
+      const keywordDraft = vue.ref("");
+      const keyword = vue.ref("");
+      const transactionType = vue.ref("");
+      const categorySource = vue.ref("");
+      const categoryId = vue.ref("");
+      const minAmount = vue.ref("");
+      const maxAmount = vue.ref("");
+      const filterVisible = vue.ref(false);
+      const draftCategorySource = vue.ref("");
+      const draftCategoryId = vue.ref("");
+      const draftMinAmount = vue.ref("");
+      const draftMaxAmount = vue.ref("");
+      let keywordTimer = null;
       const pickerVisible = vue.ref(false);
       const pickerMode = vue.ref("MONTH");
       const pickerYear = vue.ref((/* @__PURE__ */ new Date()).getFullYear());
@@ -5897,8 +6379,15 @@ if (uni.restoreGlobal) {
       const pickerModes = [{ value: "WEEK", label: "按周" }, { value: "MONTH", label: "按月" }, { value: "YEAR", label: "按年" }];
       const months = Array.from({ length: 12 }, (_2, index2) => ({ value: index2, label: `${index2 + 1}月` }));
       let requestId = 0;
+      let appliedKey = "";
       const ledgerCache = /* @__PURE__ */ new Map();
       const categoryMap = vue.computed(() => buildCategoryMap(categories.value));
+      const hasExtraFilter = vue.computed(() => Boolean(categoryId.value || minAmount.value || maxAmount.value));
+      const filterCategories = vue.computed(() => categories.value.filter((item) => !transactionType.value || item.transactionType === transactionType.value));
+      const periodLabel = vue.computed(() => {
+        var _a2;
+        return ((_a2 = pickerModes.find((mode) => mode.value === periodType.value)) == null ? void 0 : _a2.label) || "按月";
+      });
       const transactionGroups = vue.computed(() => {
         const groups = /* @__PURE__ */ new Map();
         transactions.value.forEach((item) => {
@@ -5922,9 +6411,23 @@ if (uni.restoreGlobal) {
           return `${range2.startDate.slice(0, 4)}年账本`;
         if (periodType.value === "MONTH")
           return `${range2.startDate.slice(0, 4)}年${Number(range2.startDate.slice(5, 7))}月账本`;
-        return `${range2.startDate.slice(5)} 至 ${range2.endDate.slice(5)}`;
+        const date3 = dateParts(range2.startDate);
+        const weeksOfMonth = weekRangesInMonth(date3.year, date3.month);
+        const index2 = weeksOfMonth.findIndex((week) => week.startDate === range2.startDate);
+        return `${date3.year}年${date3.month + 1}月第${(index2 >= 0 ? index2 : 0) + 1}周账本`;
       });
       onShow(load);
+      onReachBottom(() => loadMore());
+      vue.watch(keywordDraft, (value2) => {
+        clearTimeout(keywordTimer);
+        keywordTimer = setTimeout(() => {
+          const next = value2.trim();
+          if (next === keyword.value)
+            return;
+          keyword.value = next;
+          load({ force: true });
+        }, 300);
+      });
       uni.$on("ledger:invalidate", ({ hard } = {}) => {
         if (hard)
           ledgerCache.clear();
@@ -5932,34 +6435,143 @@ if (uni.restoreGlobal) {
           for (const entry of ledgerCache.values())
             entry.fetchedAt = 0;
       });
-      async function load({ force = false } = {}) {
-        const cacheKey = `${periodType.value}|${range2.startDate}|${range2.endDate}`;
-        const cached2 = ledgerCache.get(cacheKey);
+      function filterKey() {
+        return [periodType.value, range2.startDate, range2.endDate, keyword.value, transactionType.value, categorySource.value, categoryId.value, minAmount.value, maxAmount.value].join("|");
+      }
+      function transactionQuery(cursor) {
+        return { startDate: range2.startDate, endDate: range2.endDate, keyword: keyword.value, transactionType: transactionType.value, categorySource: categorySource.value, categoryId: categoryId.value, minAmount: minAmount.value, maxAmount: maxAmount.value, cursor, limit: PAGE_SIZE$1 };
+      }
+      function applyPage(page2, { append = false } = {}) {
+        const items = (page2 == null ? void 0 : page2.items) || [];
+        transactions.value = append ? transactions.value.concat(items) : items;
+        totalCount.value = Number((page2 == null ? void 0 : page2.total) || 0);
+        nextCursor.value = (page2 == null ? void 0 : page2.nextCursor) || null;
+      }
+      function loadMore() {
+        load({ append: true });
+      }
+      async function load({ force = false, append = false } = {}) {
+        if (append && (!nextCursor.value || loadingMore.value))
+          return;
+        const cacheKey = filterKey();
+        const cached2 = !append && ledgerCache.get(cacheKey);
         if (cached2 && !force) {
           categories.value = cached2.categories;
           transactions.value = cached2.transactions;
+          totalCount.value = cached2.totalCount;
+          nextCursor.value = cached2.nextCursor;
           Object.assign(summary, cached2.summary);
+          appliedKey = cacheKey;
           if (Date.now() - cached2.fetchedAt < CACHE_TTL)
             return;
         }
-        const currentRequest = ++requestId;
-        if (!cached2)
+        if (!append && cacheKey !== appliedKey) {
+          transactions.value = [];
+          totalCount.value = 0;
+          nextCursor.value = null;
+          loading.value = true;
+        }
+        const currentRequest = append ? requestId : ++requestId;
+        if (append)
+          loadingMore.value = true;
+        else if (!cached2)
           loading.value = true;
         try {
-          const [categoryData, transactionData, summaryData] = await Promise.all([appApi.listCategories(), appApi.listTransactions(range2), appApi.getSummary(range2)]);
-          if (currentRequest !== requestId)
-            return;
-          categories.value = categoryData;
-          transactions.value = transactionData;
-          Object.assign(summary, summaryData);
-          ledgerCache.set(cacheKey, { categories: categoryData, transactions: transactionData, summary: { ...summaryData }, fetchedAt: Date.now() });
+          const pagePromise = appApi.listTransactions(transactionQuery(append ? nextCursor.value : void 0));
+          if (append) {
+            const page2 = await pagePromise;
+            if (currentRequest !== requestId)
+              return;
+            applyPage(page2, { append: true });
+          } else {
+            const [categoryData, page2, summaryData] = await Promise.all([appApi.listCategories(), pagePromise, appApi.getSummary(range2)]);
+            if (currentRequest !== requestId)
+              return;
+            categories.value = categoryData;
+            applyPage(page2);
+            Object.assign(summary, summaryData);
+            appliedKey = cacheKey;
+            ledgerCache.set(cacheKey, { categories: categoryData, transactions: transactions.value, totalCount: totalCount.value, nextCursor: nextCursor.value, summary: { ...summaryData }, fetchedAt: Date.now() });
+          }
+          const stored = ledgerCache.get(cacheKey);
+          if (append && stored && currentRequest === requestId) {
+            stored.transactions = transactions.value;
+            stored.totalCount = totalCount.value;
+            stored.nextCursor = nextCursor.value;
+          }
         } catch (error2) {
           if (currentRequest === requestId)
             showRequestError(error2);
         } finally {
-          if (currentRequest === requestId)
+          if (currentRequest === requestId) {
             loading.value = false;
+            loadingMore.value = false;
+          }
         }
+      }
+      function setType(type2) {
+        if (transactionType.value === type2)
+          return;
+        transactionType.value = type2;
+        if (categoryId.value) {
+          const matched = categories.value.find((item) => item.source === categorySource.value && String(item.id) === String(categoryId.value));
+          if (matched && type2 && matched.transactionType !== type2) {
+            categorySource.value = "";
+            categoryId.value = "";
+          }
+        }
+        load({ force: true });
+      }
+      function openFilter() {
+        draftCategorySource.value = categorySource.value;
+        draftCategoryId.value = categoryId.value;
+        draftMinAmount.value = minAmount.value;
+        draftMaxAmount.value = maxAmount.value;
+        filterVisible.value = true;
+      }
+      function closeFilter() {
+        filterVisible.value = false;
+      }
+      function pickCategory(item) {
+        draftCategorySource.value = (item == null ? void 0 : item.source) || "";
+        draftCategoryId.value = (item == null ? void 0 : item.id) || "";
+      }
+      function isDraftCategory(item) {
+        return draftCategorySource.value === item.source && String(draftCategoryId.value) === String(item.id);
+      }
+      function parseFilterAmount(value2) {
+        const text = String(value2 || "").trim();
+        if (!text)
+          return "";
+        if (!/^\d+(?:\.\d{1,2})?$/.test(text) || Number(text) <= 0)
+          return null;
+        return Number(text).toFixed(2);
+      }
+      function applyFilter() {
+        const nextMin = parseFilterAmount(draftMinAmount.value);
+        const nextMax = parseFilterAmount(draftMaxAmount.value);
+        if (nextMin === null || nextMax === null)
+          return uni.showToast({ title: "请输入正确金额", icon: "none" });
+        if (nextMin && nextMax && Number(nextMin) > Number(nextMax))
+          return uni.showToast({ title: "最小金额不能大于最大金额", icon: "none" });
+        categorySource.value = draftCategorySource.value;
+        categoryId.value = draftCategoryId.value;
+        minAmount.value = nextMin;
+        maxAmount.value = nextMax;
+        filterVisible.value = false;
+        load({ force: true });
+      }
+      function resetFilter() {
+        draftCategorySource.value = "";
+        draftCategoryId.value = "";
+        draftMinAmount.value = "";
+        draftMaxAmount.value = "";
+        categorySource.value = "";
+        categoryId.value = "";
+        minAmount.value = "";
+        maxAmount.value = "";
+        filterVisible.value = false;
+        load({ force: true });
       }
       function openPicker() {
         const date3 = dateParts(range2.startDate);
@@ -6017,16 +6629,20 @@ if (uni.restoreGlobal) {
         return `${start.month + 1}月${start.day}日 - ${end.month + 1}月${end.day}日`;
       }
       function categoryName(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return (cat == null ? void 0 : cat.name) || "分类已停用或删除";
+        var _a2;
+        return item.categoryName || ((_a2 = resolveCategory(item, categoryMap.value)) == null ? void 0 : _a2.name) || "分类已停用或删除";
       }
-      function getCategoryIcon(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return categoryIcon(cat == null ? void 0 : cat.name, item.transactionType);
+      function getCategoryName(item) {
+        var _a2;
+        return item.categoryName || ((_a2 = resolveCategory(item, categoryMap.value)) == null ? void 0 : _a2.name) || "";
       }
       function getCategoryImage(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return (cat == null ? void 0 : cat.imageUrl) || "";
+        var _a2;
+        return item.categoryImageUrl || ((_a2 = resolveCategory(item, categoryMap.value)) == null ? void 0 : _a2.imageUrl) || "";
+      }
+      function getCategoryIconKey(item) {
+        var _a2;
+        return item.categoryIconKey || ((_a2 = resolveCategory(item, categoryMap.value)) == null ? void 0 : _a2.iconKey) || "";
       }
       function goCreate() {
         uni.navigateTo({ url: "/pages/ledger/transaction-form" });
@@ -6047,11 +6663,21 @@ if (uni.restoreGlobal) {
           }
         } });
       }
-      const __returned__ = { range: range2, mascots, summary, categories, transactions, loading, pickerVisible, pickerMode, pickerYear, pickerMonth, periodType, pickerModes, months, get requestId() {
+      const __returned__ = { range: range2, mascots, summary, categories, transactions, totalCount, nextCursor, loading, loadingMore, keywordDraft, keyword, transactionType, categorySource, categoryId, minAmount, maxAmount, filterVisible, draftCategorySource, draftCategoryId, draftMinAmount, draftMaxAmount, PAGE_SIZE: PAGE_SIZE$1, get keywordTimer() {
+        return keywordTimer;
+      }, set keywordTimer(v2) {
+        keywordTimer = v2;
+      }, pickerVisible, pickerMode, pickerYear, pickerMonth, periodType, pickerModes, months, get requestId() {
         return requestId;
       }, set requestId(v2) {
         requestId = v2;
-      }, CACHE_TTL, ledgerCache, categoryMap, transactionGroups, years, weeks, pickerHeading, periodTitle, load, openPicker, closePicker, previousPicker, nextPicker, commitRange, selectMonth, selectYear, selectWeek, isActiveMonth, isActiveYear, isActiveWeek, weekLabel, categoryName, getCategoryIcon, getCategoryImage, goCreate, goEdit, remove: remove2, computed: vue.computed, reactive: vue.reactive, ref: vue.ref, get onShow() {
+      }, get appliedKey() {
+        return appliedKey;
+      }, set appliedKey(v2) {
+        appliedKey = v2;
+      }, CACHE_TTL, ledgerCache, categoryMap, hasExtraFilter, filterCategories, periodLabel, transactionGroups, years, weeks, pickerHeading, periodTitle, filterKey, transactionQuery, applyPage, loadMore, load, setType, openFilter, closeFilter, pickCategory, isDraftCategory, parseFilterAmount, applyFilter, resetFilter, openPicker, closePicker, previousPicker, nextPicker, commitRange, selectMonth, selectYear, selectWeek, isActiveMonth, isActiveYear, isActiveWeek, weekLabel, categoryName, getCategoryName, getCategoryImage, getCategoryIconKey, goCreate, goEdit, remove: remove2, computed: vue.computed, reactive: vue.reactive, ref: vue.ref, watch: vue.watch, get onReachBottom() {
+        return onReachBottom;
+      }, get onShow() {
         return onShow;
       }, get appApi() {
         return appApi;
@@ -6073,16 +6699,14 @@ if (uni.restoreGlobal) {
         return themeStore;
       }, get buildCategoryMap() {
         return buildCategoryMap;
-      }, get categoryIcon() {
-        return categoryIcon;
       }, get resolveCategory() {
         return resolveCategory;
-      }, CustomTabBar };
+      }, CategoryIcon, CustomTabBar };
       Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
       return __returned__;
     }
   };
-  function _sfc_render$2h(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2n(_ctx, _cache, $props, $setup, $data, $options) {
     const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       "view",
@@ -6092,94 +6716,171 @@ if (uni.restoreGlobal) {
         style: vue.normalizeStyle($setup.themeStore.pageStyle)
       },
       [
-        vue.createElementVNode("view", {
-          class: "range-bar",
-          onClick: $setup.openPicker
-        }, [
-          vue.createElementVNode("view", { class: "range-info" }, [
-            $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
-              key: 0,
-              class: "mini-cat",
-              src: $setup.mascots.mini,
-              mode: "aspectFit"
-            }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
-            vue.createElementVNode("view", null, [
+        vue.createElementVNode("view", { class: "hero hero-card" }, [
+          vue.createElementVNode("view", { class: "hero-top" }, [
+            vue.createElementVNode("view", { class: "hero-title-wrap" }, [
+              $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
+                key: 0,
+                class: "mini-cat",
+                src: $setup.mascots.mini,
+                mode: "aspectFit"
+              }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
               vue.createElementVNode(
                 "text",
-                { class: "range-title" },
+                { class: "hero-title" },
                 vue.toDisplayString($setup.periodTitle),
                 1
                 /* TEXT */
-              ),
+              )
+            ]),
+            vue.createElementVNode("view", {
+              class: "hero-pill press",
+              role: "button",
+              "aria-label": "切换统计周期",
+              onClick: $setup.openPicker
+            }, [
               vue.createElementVNode(
                 "text",
-                { class: "range-detail" },
-                vue.toDisplayString($setup.range.startDate) + " 至 " + vue.toDisplayString($setup.range.endDate),
+                null,
+                vue.toDisplayString($setup.periodLabel),
+                1
+                /* TEXT */
+              ),
+              vue.createVNode(_component_u_icon, {
+                name: "arrow-down",
+                size: "11",
+                color: "rgba(255,255,255,.85)"
+              })
+            ])
+          ]),
+          vue.createElementVNode("view", { class: "hero-balance" }, [
+            vue.createElementVNode("text", { class: "hero-balance-label" }, "结余"),
+            vue.createElementVNode("view", { class: "hero-balance-row" }, [
+              vue.createElementVNode("text", { class: "hero-balance-currency" }, "¥"),
+              vue.createElementVNode(
+                "text",
+                { class: "hero-balance-num" },
+                vue.toDisplayString($setup.formatAmount($setup.summary.netAmount)),
                 1
                 /* TEXT */
               )
             ])
           ]),
-          vue.createElementVNode("view", { class: "range-actions" }, [
-            vue.createElementVNode("view", { class: "range-arrow" })
+          vue.createElementVNode("view", { class: "hero-chips" }, [
+            vue.createElementVNode("view", { class: "hero-chip" }, [
+              vue.createVNode(_component_u_icon, {
+                name: "arrow-up",
+                size: "11",
+                color: "rgba(255,255,255,.85)"
+              }),
+              vue.createElementVNode(
+                "text",
+                null,
+                "收入 " + vue.toDisplayString($setup.formatAmount($setup.summary.incomeTotal)),
+                1
+                /* TEXT */
+              )
+            ]),
+            vue.createElementVNode("view", { class: "hero-chip" }, [
+              vue.createVNode(_component_u_icon, {
+                name: "arrow-down",
+                size: "11",
+                color: "rgba(255,255,255,.85)"
+              }),
+              vue.createElementVNode(
+                "text",
+                null,
+                "支出 " + vue.toDisplayString($setup.formatAmount($setup.summary.expenseTotal)),
+                1
+                /* TEXT */
+              )
+            ]),
+            $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
+              key: 0,
+              class: "hero-avatar",
+              src: $setup.mascots.avatar,
+              mode: "aspectFit"
+            }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
           ])
         ]),
-        vue.createElementVNode("view", { class: "summary-card" }, [
-          vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "summary-label" }, "收入"),
-            vue.createElementVNode(
-              "text",
-              { class: "income" },
-              "+" + vue.toDisplayString($setup.formatAmount($setup.summary.incomeTotal)),
-              1
-              /* TEXT */
-            )
+        vue.createElementVNode("view", { class: "filter-bar" }, [
+          vue.withDirectives(vue.createElementVNode(
+            "input",
+            {
+              class: "keyword-input",
+              "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.keywordDraft = $event),
+              placeholder: "搜备注",
+              "confirm-type": "search"
+            },
+            null,
+            512
+            /* NEED_PATCH */
+          ), [
+            [vue.vModelText, $setup.keywordDraft]
           ]),
-          vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "summary-label" }, "支出"),
+          vue.createElementVNode("view", { class: "filter-tools" }, [
+            vue.createElementVNode("view", { class: "type-chips" }, [
+              vue.createElementVNode(
+                "text",
+                {
+                  class: vue.normalizeClass({ active: !$setup.transactionType }),
+                  onClick: _cache[1] || (_cache[1] = ($event) => $setup.setType(""))
+                },
+                "全部",
+                2
+                /* CLASS */
+              ),
+              vue.createElementVNode(
+                "text",
+                {
+                  class: vue.normalizeClass({ active: $setup.transactionType === "EXPENSE" }),
+                  onClick: _cache[2] || (_cache[2] = ($event) => $setup.setType("EXPENSE"))
+                },
+                "支出",
+                2
+                /* CLASS */
+              ),
+              vue.createElementVNode(
+                "text",
+                {
+                  class: vue.normalizeClass({ active: $setup.transactionType === "INCOME" }),
+                  onClick: _cache[3] || (_cache[3] = ($event) => $setup.setType("INCOME"))
+                },
+                "收入",
+                2
+                /* CLASS */
+              )
+            ]),
             vue.createElementVNode(
-              "text",
-              { class: "expense" },
-              "-" + vue.toDisplayString($setup.formatAmount($setup.summary.expenseTotal)),
-              1
-              /* TEXT */
+              "view",
+              {
+                class: vue.normalizeClass(["filter-button", "press", { active: $setup.hasExtraFilter }]),
+                onClick: $setup.openFilter
+              },
+              vue.toDisplayString($setup.hasExtraFilter ? "已筛选" : "筛选"),
+              3
+              /* TEXT, CLASS */
             )
-          ]),
-          vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "summary-label" }, "结余"),
-            vue.createElementVNode(
-              "text",
-              { class: "balance" },
-              vue.toDisplayString($setup.formatAmount($setup.summary.netAmount)),
-              1
-              /* TEXT */
-            )
-          ]),
-          $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
-            key: 0,
-            class: "summary-avatar",
-            src: $setup.mascots.avatar,
-            mode: "aspectFit"
-          }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
+          ])
         ]),
-        vue.createElementVNode("view", { class: "list-title" }, [
+        vue.createElementVNode("view", { class: "list-head" }, [
           vue.createElementVNode("view", { class: "list-title-main" }, [
-            vue.createTextVNode("流水明细 "),
+            vue.createElementVNode("text", { class: "list-title" }, "流水明细"),
             $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
               key: 0,
               class: "title-paw",
               src: $setup.mascots.watermelon,
               mode: "aspectFit"
             }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
-            vue.createTextVNode(),
             vue.createElementVNode(
               "text",
-              { class: "muted" },
-              vue.toDisplayString($setup.transactions.length) + " 笔",
+              { class: "list-count" },
+              vue.toDisplayString($setup.totalCount) + " 笔",
               1
               /* TEXT */
             )
-          ])
+          ]),
+          vue.createElementVNode("text", { class: "list-hint" }, "轻按编辑 · 长按删除")
         ]),
         $setup.loading ? (vue.openBlock(), vue.createElementBlock("view", {
           key: 0,
@@ -6266,23 +6967,23 @@ if (uni.restoreGlobal) {
                     vue.renderList(group.items, (item) => {
                       return vue.openBlock(), vue.createElementBlock("view", {
                         key: item.id,
-                        class: "transaction-item",
-                        onClick: ($event) => $setup.goEdit(item)
+                        class: "transaction-item press",
+                        onClick: ($event) => $setup.goEdit(item),
+                        onLongpress: ($event) => $setup.remove(item)
                       }, [
-                        vue.createElementVNode("view", { class: "icon category-icon-bg" }, [
-                          vue.createElementVNode(
-                            "text",
-                            { class: "icon-emoji" },
-                            vue.toDisplayString($setup.getCategoryIcon(item)),
-                            1
-                            /* TEXT */
-                          ),
+                        vue.createElementVNode("view", { class: "icon" }, [
                           $setup.getCategoryImage(item) ? (vue.openBlock(), vue.createElementBlock("image", {
                             key: 0,
                             class: "icon-image",
                             src: $setup.getCategoryImage(item),
                             mode: "aspectFill"
-                          }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
+                          }, null, 8, ["src"])) : (vue.openBlock(), vue.createBlock($setup["CategoryIcon"], {
+                            key: 1,
+                            name: $setup.getCategoryName(item),
+                            type: item.transactionType,
+                            "icon-key": $setup.getCategoryIconKey(item),
+                            size: 42
+                          }, null, 8, ["name", "type", "icon-key"]))
                         ]),
                         vue.createElementVNode("view", { class: "item-main" }, [
                           vue.createElementVNode(
@@ -6300,22 +7001,16 @@ if (uni.restoreGlobal) {
                             /* TEXT */
                           )
                         ]),
-                        vue.createElementVNode("view", { class: "item-right" }, [
-                          vue.createElementVNode(
-                            "text",
-                            {
-                              class: vue.normalizeClass(item.transactionType === "INCOME" ? "income" : "expense")
-                            },
-                            vue.toDisplayString(item.transactionType === "INCOME" ? "+" : "-") + vue.toDisplayString($setup.formatAmount(item.amount)),
-                            3
-                            /* TEXT, CLASS */
-                          )
-                        ]),
-                        vue.createElementVNode("text", {
-                          class: "delete",
-                          onClick: vue.withModifiers(($event) => $setup.remove(item), ["stop"])
-                        }, "删除", 8, ["onClick"])
-                      ], 8, ["onClick"]);
+                        vue.createElementVNode(
+                          "text",
+                          {
+                            class: vue.normalizeClass(["item-amount", item.transactionType === "INCOME" ? "income" : "expense"])
+                          },
+                          vue.toDisplayString(item.transactionType === "INCOME" ? "+" : "-") + vue.toDisplayString($setup.formatAmount(item.amount)),
+                          3
+                          /* TEXT, CLASS */
+                        )
+                      ], 40, ["onClick", "onLongpress"]);
                     }),
                     128
                     /* KEYED_FRAGMENT */
@@ -6326,8 +7021,19 @@ if (uni.restoreGlobal) {
             128
             /* KEYED_FRAGMENT */
           )),
-          $setup.mascots ? (vue.openBlock(), vue.createElementBlock("view", {
-            key: 0,
+          $setup.nextCursor ? (vue.openBlock(), vue.createElementBlock(
+            "view",
+            {
+              key: 0,
+              class: "load-more",
+              onClick: $setup.loadMore
+            },
+            vue.toDisplayString($setup.loadingMore ? "加载中…" : "加载更多"),
+            1
+            /* TEXT */
+          )) : vue.createCommentVNode("v-if", true),
+          $setup.mascots && !$setup.nextCursor ? (vue.openBlock(), vue.createElementBlock("view", {
+            key: 1,
             class: "ledger-cat-footer"
           }, [
             vue.createElementVNode("image", {
@@ -6353,9 +7059,13 @@ if (uni.restoreGlobal) {
         $setup.pickerVisible ? (vue.openBlock(), vue.createElementBlock("view", {
           key: 3,
           class: "picker-mask",
-          onClick: vue.withModifiers($setup.closePicker, ["self"])
+          onClick: $setup.closePicker
         }, [
-          vue.createElementVNode("view", { class: "date-picker" }, [
+          vue.createElementVNode("view", {
+            class: "date-picker",
+            onClick: _cache[4] || (_cache[4] = vue.withModifiers(() => {
+            }, ["stop"]))
+          }, [
             vue.createElementVNode("view", { class: "picker-handle" }),
             vue.createElementVNode("view", { class: "picker-tabs" }, [
               (vue.openBlock(), vue.createElementBlock(
@@ -6457,18 +7167,118 @@ if (uni.restoreGlobal) {
               ))
             ]))
           ])
+        ])) : vue.createCommentVNode("v-if", true),
+        $setup.filterVisible ? (vue.openBlock(), vue.createElementBlock("view", {
+          key: 4,
+          class: "picker-mask",
+          onClick: $setup.closeFilter
+        }, [
+          vue.createElementVNode("view", {
+            class: "date-picker filter-sheet",
+            onClick: _cache[8] || (_cache[8] = vue.withModifiers(() => {
+            }, ["stop"]))
+          }, [
+            vue.createElementVNode("view", { class: "picker-handle" }),
+            vue.createElementVNode("text", { class: "filter-title" }, "筛选流水"),
+            vue.createElementVNode("text", { class: "filter-label" }, "分类"),
+            vue.createElementVNode("scroll-view", {
+              "scroll-y": "",
+              class: "category-options"
+            }, [
+              vue.createElementVNode(
+                "view",
+                {
+                  class: vue.normalizeClass(["filter-option", { active: !$setup.draftCategoryId }]),
+                  onClick: _cache[5] || (_cache[5] = ($event) => $setup.pickCategory(null))
+                },
+                "不限分类",
+                2
+                /* CLASS */
+              ),
+              (vue.openBlock(true), vue.createElementBlock(
+                vue.Fragment,
+                null,
+                vue.renderList($setup.filterCategories, (item) => {
+                  return vue.openBlock(), vue.createElementBlock("view", {
+                    key: `${item.source}-${item.id}`,
+                    class: vue.normalizeClass(["filter-option", { active: $setup.isDraftCategory(item) }]),
+                    onClick: ($event) => $setup.pickCategory(item)
+                  }, vue.toDisplayString(item.name) + vue.toDisplayString(item.status === "DISABLED" ? "（已停用）" : ""), 11, ["onClick"]);
+                }),
+                128
+                /* KEYED_FRAGMENT */
+              ))
+            ]),
+            vue.createElementVNode("text", { class: "filter-label" }, "金额"),
+            vue.createElementVNode("view", { class: "amount-range" }, [
+              vue.withDirectives(vue.createElementVNode(
+                "input",
+                {
+                  "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => $setup.draftMinAmount = $event),
+                  class: "amount-input",
+                  type: "digit",
+                  placeholder: "最小金额"
+                },
+                null,
+                512
+                /* NEED_PATCH */
+              ), [
+                [vue.vModelText, $setup.draftMinAmount]
+              ]),
+              vue.createElementVNode("text", null, "至"),
+              vue.withDirectives(vue.createElementVNode(
+                "input",
+                {
+                  "onUpdate:modelValue": _cache[7] || (_cache[7] = ($event) => $setup.draftMaxAmount = $event),
+                  class: "amount-input",
+                  type: "digit",
+                  placeholder: "最大金额"
+                },
+                null,
+                512
+                /* NEED_PATCH */
+              ), [
+                [vue.vModelText, $setup.draftMaxAmount]
+              ])
+            ]),
+            vue.createElementVNode("view", { class: "filter-actions" }, [
+              vue.createElementVNode("text", {
+                class: "filter-reset",
+                onClick: $setup.resetFilter
+              }, "重置"),
+              vue.createElementVNode("text", {
+                class: "filter-apply",
+                onClick: $setup.applyFilter
+              }, "确定")
+            ])
+          ])
         ])) : vue.createCommentVNode("v-if", true)
       ],
       6
       /* CLASS, STYLE */
     );
   }
-  const PagesLedgerIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2i, [["render", _sfc_render$2h], ["__scopeId", "data-v-43fd4b50"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/index.vue"]]);
-  const _sfc_main$2h = {
+  const PagesLedgerIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2o, [["render", _sfc_render$2n], ["__scopeId", "data-v-43fd4b50"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/index.vue"]]);
+  const PIE_LEGEND_LIMIT = 4;
+  const _sfc_main$2n = {
     __name: "expense-statistics",
     setup(__props, { expose: __expose }) {
       __expose();
       const range2 = vue.reactive(monthRange());
+      const budgets = vue.ref([]);
+      const budgetReady = vue.ref(false);
+      const monthBudget = vue.computed(() => periodType.value === "MONTH" ? budgets.value.find((budget) => budget.budgetMonth === range2.startDate.slice(0, 7)) || null : null);
+      async function loadBudgets() {
+        try {
+          budgets.value = await appApi.listBudgets();
+        } catch {
+        } finally {
+          budgetReady.value = true;
+        }
+      }
+      function goBudget() {
+        uni.navigateTo({ url: "/pages/ledger/budget" });
+      }
       const mascots = vue.computed(() => themeStore.currentTheme.mascots || null);
       const periodType = vue.ref("MONTH");
       const pickerVisible = vue.ref(false);
@@ -6492,7 +7302,19 @@ if (uni.restoreGlobal) {
       const years = vue.computed(() => Array.from({ length: 12 }, (_2, index2) => pickerYear.value - 11 + index2));
       const weeks = vue.computed(() => weekRangesInMonth(pickerYear.value, pickerMonth.value));
       const pickerHeading = vue.computed(() => pickerMode.value === "WEEK" ? `${pickerYear.value}年${pickerMonth.value + 1}月` : `${pickerYear.value}年`);
-      const periodTitle = vue.computed(() => periodType.value === "WEEK" ? "按周费用统计" : periodType.value === "YEAR" ? `${range2.startDate.slice(0, 4)}年费用统计` : `${range2.startDate.slice(0, 4)}年${Number(range2.startDate.slice(5, 7))}月费用统计`);
+      const periodTitle = vue.computed(() => {
+        if (periodType.value === "CUSTOM")
+          return "自定义区间";
+        if (periodType.value === "WEEK") {
+          const date3 = parseDate(range2.startDate);
+          const weeksOfMonth = weekRangesInMonth(date3.getFullYear(), date3.getMonth());
+          const index2 = weeksOfMonth.findIndex((week) => week.startDate === range2.startDate);
+          return `${date3.getFullYear()}年${date3.getMonth() + 1}月第${(index2 >= 0 ? index2 : 0) + 1}周`;
+        }
+        if (periodType.value === "YEAR")
+          return `${range2.startDate.slice(0, 4)}年`;
+        return `${range2.startDate.slice(0, 4)}年${Number(range2.startDate.slice(5, 7))}月`;
+      });
       const trendUnitLabel = vue.computed(() => periodType.value === "YEAR" ? "按月" : "按日");
       const peakAmount = vue.computed(() => Math.max(0, ...trendData.value.map((item) => item.amount)));
       const averageExpense = vue.computed(() => expenseTotal.value / Math.max(1, trendData.value.length));
@@ -6533,18 +7355,32 @@ if (uni.restoreGlobal) {
         }
         return points.filter((_2, index2) => index2 % 5 === 0);
       });
+      const pieSegments = vue.computed(() => {
+        const stats = categoryStats.value;
+        if (!stats.length)
+          return [];
+        const top = stats.slice(0, PIE_LEGEND_LIMIT).map((item, index2) => ({ key: item.key, name: item.name, percent: item.percent, color: pieColor(index2), detail: item }));
+        const rest = stats.slice(PIE_LEGEND_LIMIT);
+        if (!rest.length)
+          return top;
+        const restPercent = rest.reduce((sum, item) => sum + item.percent, 0);
+        return [...top, { key: "__rest__", name: `其余${rest.length}类`, percent: restPercent, color: themeStore.currentTheme.colors.textMuted, detail: null }];
+      });
       const pieChartStyle = vue.computed(() => {
-        if (categoryStats.value.length <= 1)
+        if (pieSegments.value.length <= 1)
           return {};
         let offset = 0;
-        const segments = categoryStats.value.map((item, index2) => {
+        const segments = pieSegments.value.map((segment) => {
           const start = offset;
-          offset += item.percent;
-          return `${pieColor(index2)} ${start}% ${offset}%`;
+          offset += segment.percent;
+          return `${segment.color} ${start}% ${offset}%`;
         });
         return { backgroundImage: `conic-gradient(${segments.join(", ")})` };
       });
-      onShow(load);
+      onShow(() => {
+        load();
+        loadBudgets();
+      });
       onReady(measureTrendPlot);
       function measureTrendPlot() {
         uni.createSelectorQuery().select(".trend-plot").boundingClientRect((rect) => {
@@ -6558,10 +7394,10 @@ if (uni.restoreGlobal) {
         const currentRequest = ++requestId;
         loading.value = true;
         try {
-          const [categories, transactions] = await Promise.all([appApi.listCategories(), appApi.listTransactions(range2)]);
+          const stats = await appApi.getExpenseStatistics(range2);
           if (currentRequest !== requestId)
             return;
-          const result = aggregateExpenses(transactions, categories, range2, periodType.value);
+          const result = buildExpenseView(stats, range2, periodType.value);
           trendData.value = result.trend;
           categoryStats.value = result.categories;
           expenseTotal.value = result.total;
@@ -6662,7 +7498,7 @@ if (uni.restoreGlobal) {
         load();
       }
       function goCategoryDetail(item) {
-        if (item.categoryId === null || item.categoryId === void 0)
+        if (!item || item.categoryId === null || item.categoryId === void 0)
           return;
         const params2 = [
           `categorySource=${encodeURIComponent(item.categorySource)}`,
@@ -6673,37 +7509,36 @@ if (uni.restoreGlobal) {
         ].join("&");
         uni.navigateTo({ url: `/pages/ledger/category-transactions?${params2}` });
       }
-      function aggregateExpenses(transactions, categories, selectedRange, type2) {
+      function buildExpenseView(stats, selectedRange, type2) {
         const trend = createTrendBuckets(selectedRange, type2);
         const trendMap = new Map(trend.map((item) => [item.key, item]));
-        const categoryNames = new Map(categories.map((item) => [`${item.source}:${item.id}`, item.name]));
-        const categoryMap = /* @__PURE__ */ new Map();
-        let totalCents = 0;
-        let count = 0;
-        transactions.filter((item) => item.transactionType === "EXPENSE").forEach((item) => {
-          const cents = Math.round(Number(item.amount || 0) * 100);
-          if (cents <= 0)
-            return;
-          const trendKey = resolveTrendKey(item.occurredOn, type2, selectedRange, trend);
-          const bucket = trendMap.get(trendKey);
+        for (const point of (stats == null ? void 0 : stats.daily) || []) {
+          const day = String(point.day || "");
+          const cents = Math.round(Number(point.total || 0) * 100);
+          if (!day || cents <= 0)
+            continue;
+          const bucket = trendMap.get(resolveTrendKey(day, type2, selectedRange, trend));
           if (bucket)
             bucket.cents += cents;
-          const categorySource = item.categorySource || "CUSTOM";
-          const categoryId = categorySource === "SYSTEM" ? item.systemCategoryId : item.categoryId;
-          const key = `${categorySource}:${categoryId || "unknown"}`;
-          const category = categoryMap.get(key) || { key, categorySource, categoryId, name: categoryNames.get(key) || "已删除分类", cents: 0, count: 0 };
-          category.cents += cents;
-          category.count += 1;
-          categoryMap.set(key, category);
-          totalCents += cents;
-          count += 1;
-        });
-        const total = totalCents / 100;
+        }
+        const totalCents = Math.round(Number((stats == null ? void 0 : stats.expenseTotal) || 0) * 100);
         return {
           trend: trend.map((item) => ({ ...item, amount: item.cents / 100 })),
-          categories: Array.from(categoryMap.values()).sort((a2, b2) => b2.cents - a2.cents).map((item, index2) => ({ ...item, rank: index2 + 1, amount: item.cents / 100, percent: totalCents ? item.cents * 100 / totalCents : 0 })),
-          total,
-          count
+          categories: ((stats == null ? void 0 : stats.categories) || []).map((item, index2) => {
+            const cents = Math.round(Number(item.total || 0) * 100);
+            return {
+              key: `${item.categorySource}:${item.categoryId}`,
+              categorySource: item.categorySource,
+              categoryId: item.categoryId,
+              name: item.categoryName || "已删除分类",
+              count: Number(item.transactionCount || 0),
+              rank: index2 + 1,
+              amount: cents / 100,
+              percent: totalCents ? cents * 100 / totalCents : 0
+            };
+          }),
+          total: totalCents / 100,
+          count: Number((stats == null ? void 0 : stats.expenseCount) || 0)
         };
       }
       function resolveTrendKey(occurredOn, type2, selectedRange, trend) {
@@ -6776,11 +7611,11 @@ if (uni.restoreGlobal) {
       function pieColor(index2) {
         return pieColors.value[index2 % pieColors.value.length];
       }
-      const __returned__ = { range: range2, mascots, periodType, pickerVisible, pickerMode, pickerYear, pickerMonth, loading, trendData, categoryStats, expenseTotal, expenseTransactions, periodOptions, pickerModes, months, pieColors, screenWidth, trendPlotPadding, trendPlotWidth, trendPlotHeight, get requestId() {
+      const __returned__ = { range: range2, budgets, budgetReady, monthBudget, loadBudgets, goBudget, mascots, periodType, pickerVisible, pickerMode, pickerYear, pickerMonth, loading, trendData, categoryStats, expenseTotal, expenseTransactions, periodOptions, pickerModes, months, pieColors, screenWidth, trendPlotPadding, trendPlotWidth, trendPlotHeight, get requestId() {
         return requestId;
       }, set requestId(v2) {
         requestId = v2;
-      }, years, weeks, pickerHeading, periodTitle, trendUnitLabel, peakAmount, averageExpense, trendPoints, trendSegments, trendLabelPoints, pieChartStyle, measureTrendPlot, load, setPeriodType, openPicker, closePicker, previousPicker, nextPicker, commitRange, selectMonth, selectYear, selectWeek, isActiveMonth, isActiveYear, isActiveWeek, weekLabel, selectCustomStart, selectCustomEnd, goCategoryDetail, aggregateExpenses, resolveTrendKey, createTrendBuckets, parseDate, pieColor, computed: vue.computed, nextTick: vue.nextTick, reactive: vue.reactive, ref: vue.ref, get onReady() {
+      }, years, weeks, pickerHeading, periodTitle, trendUnitLabel, peakAmount, averageExpense, trendPoints, trendSegments, trendLabelPoints, PIE_LEGEND_LIMIT, pieSegments, pieChartStyle, measureTrendPlot, load, setPeriodType, openPicker, closePicker, previousPicker, nextPicker, commitRange, selectMonth, selectYear, selectWeek, isActiveMonth, isActiveYear, isActiveWeek, weekLabel, selectCustomStart, selectCustomEnd, goCategoryDetail, buildExpenseView, resolveTrendKey, createTrendBuckets, parseDate, pieColor, computed: vue.computed, nextTick: vue.nextTick, reactive: vue.reactive, ref: vue.ref, get onReady() {
         return onReady;
       }, get onShow() {
         return onShow;
@@ -6807,7 +7642,8 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2g(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2m(_ctx, _cache, $props, $setup, $data, $options) {
+    const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       vue.Fragment,
       null,
@@ -6875,7 +7711,7 @@ if (uni.restoreGlobal) {
                 ], 40, ["value"])
               ])) : (vue.openBlock(), vue.createElementBlock("view", {
                 key: 1,
-                class: "range-control",
+                class: "range-control press",
                 onClick: $setup.openPicker
               }, [
                 vue.createElementVNode("view", { class: "range-info" }, [
@@ -6885,61 +7721,114 @@ if (uni.restoreGlobal) {
                     src: $setup.mascots.smug,
                     mode: "aspectFit"
                   }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
-                  vue.createElementVNode("view", null, [
+                  vue.createElementVNode(
+                    "text",
+                    { class: "range-title" },
+                    vue.toDisplayString($setup.periodTitle),
+                    1
+                    /* TEXT */
+                  )
+                ]),
+                vue.createElementVNode("view", { class: "range-actions" }, [
+                  vue.createVNode(_component_u_icon, {
+                    name: "arrow-down",
+                    size: "12"
+                  })
+                ])
+              ]))
+            ]),
+            vue.createElementVNode("view", { class: "hero summary-card" }, [
+              vue.createElementVNode("view", { class: "hero-top" }, [
+                vue.createElementVNode("view", { class: "summary-main" }, [
+                  vue.createElementVNode("text", { class: "summary-label" }, "区间总支出"),
+                  vue.createElementVNode("view", { class: "summary-amount-row" }, [
+                    vue.createElementVNode("text", { class: "summary-currency" }, "¥"),
                     vue.createElementVNode(
                       "text",
-                      { class: "range-title" },
-                      vue.toDisplayString($setup.periodTitle),
-                      1
-                      /* TEXT */
-                    ),
-                    vue.createElementVNode(
-                      "text",
-                      { class: "range-detail" },
-                      vue.toDisplayString($setup.range.startDate) + " 至 " + vue.toDisplayString($setup.range.endDate),
+                      { class: "summary-amount" },
+                      vue.toDisplayString($setup.formatAmount($setup.expenseTotal)),
                       1
                       /* TEXT */
                     )
                   ])
                 ]),
-                vue.createElementVNode("view", { class: "range-actions" }, [
-                  vue.createElementVNode("view", { class: "range-arrow" })
-                ])
-              ]))
-            ]),
-            vue.createElementVNode("view", { class: "summary-card" }, [
-              vue.createElementVNode("view", null, [
-                vue.createElementVNode("text", { class: "summary-label" }, "区间总支出"),
-                vue.createElementVNode(
-                  "text",
-                  { class: "summary-amount" },
-                  "¥ " + vue.toDisplayString($setup.formatAmount($setup.expenseTotal)),
-                  1
-                  /* TEXT */
-                )
+                vue.createElementVNode("view", { class: "summary-side" }, [
+                  vue.createElementVNode(
+                    "text",
+                    null,
+                    vue.toDisplayString($setup.trendUnitLabel) + "均支出",
+                    1
+                    /* TEXT */
+                  ),
+                  vue.createElementVNode(
+                    "text",
+                    null,
+                    "¥ " + vue.toDisplayString($setup.formatAmount($setup.averageExpense)),
+                    1
+                    /* TEXT */
+                  )
+                ]),
+                $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
+                  key: 0,
+                  class: "summary-avatar",
+                  src: $setup.mascots.shock,
+                  mode: "aspectFit"
+                }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
               ]),
-              vue.createElementVNode("view", { class: "summary-side" }, [
-                vue.createElementVNode(
-                  "text",
-                  null,
-                  vue.toDisplayString($setup.trendUnitLabel) + "均支出",
-                  1
-                  /* TEXT */
-                ),
-                vue.createElementVNode(
-                  "text",
-                  null,
-                  "¥ " + vue.toDisplayString($setup.formatAmount($setup.averageExpense)),
-                  1
-                  /* TEXT */
-                )
-              ]),
-              $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
+              $setup.periodType === "MONTH" ? (vue.openBlock(), vue.createElementBlock("view", {
                 key: 0,
-                class: "summary-avatar",
-                src: $setup.mascots.shock,
-                mode: "aspectFit"
-              }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
+                class: "budget-slot"
+              }, [
+                $setup.monthBudget ? (vue.openBlock(), vue.createElementBlock("view", {
+                  key: 0,
+                  class: "budget-progress press",
+                  role: "button",
+                  "aria-label": "查看预算",
+                  onClick: $setup.goBudget
+                }, [
+                  vue.createElementVNode("view", { class: "budget-texts" }, [
+                    vue.createElementVNode(
+                      "text",
+                      null,
+                      "预算 ¥" + vue.toDisplayString($setup.formatAmount($setup.monthBudget.amount)),
+                      1
+                      /* TEXT */
+                    ),
+                    vue.createElementVNode(
+                      "text",
+                      {
+                        class: vue.normalizeClass({ over: $setup.monthBudget.usagePercent > 100 })
+                      },
+                      "已用 " + vue.toDisplayString($setup.monthBudget.usagePercent) + "%",
+                      3
+                      /* TEXT, CLASS */
+                    )
+                  ]),
+                  vue.createElementVNode("view", { class: "budget-track" }, [
+                    vue.createElementVNode(
+                      "view",
+                      {
+                        class: vue.normalizeClass(["budget-fill", $setup.monthBudget.usagePercent > 100 ? "over" : $setup.monthBudget.usagePercent >= 80 ? "warn" : ""]),
+                        style: vue.normalizeStyle({ width: `${Math.min(100, $setup.monthBudget.usagePercent)}%` })
+                      },
+                      null,
+                      6
+                      /* CLASS, STYLE */
+                    )
+                  ])
+                ])) : $setup.budgetReady ? (vue.openBlock(), vue.createElementBlock("view", {
+                  key: 1,
+                  class: "budget-empty press",
+                  role: "button",
+                  "aria-label": "设置预算",
+                  onClick: $setup.goBudget
+                }, [
+                  vue.createElementVNode("text", null, "本月还没设预算，去设置 ›")
+                ])) : (vue.openBlock(), vue.createElementBlock("view", {
+                  key: 2,
+                  class: "budget-placeholder"
+                }))
+              ])) : vue.createCommentVNode("v-if", true)
             ]),
             vue.createElementVNode("view", { class: "card trend-card" }, [
               vue.createElementVNode("view", { class: "card-header" }, [
@@ -7118,17 +8007,17 @@ if (uni.restoreGlobal) {
                   (vue.openBlock(true), vue.createElementBlock(
                     vue.Fragment,
                     null,
-                    vue.renderList($setup.categoryStats.slice(0, 4), (item, index2) => {
+                    vue.renderList($setup.pieSegments, (segment) => {
                       return vue.openBlock(), vue.createElementBlock("view", {
-                        key: item.key,
-                        class: "legend-item",
-                        onClick: ($event) => $setup.goCategoryDetail(item)
+                        key: segment.key,
+                        class: "legend-item press",
+                        onClick: ($event) => $setup.goCategoryDetail(segment.detail)
                       }, [
                         vue.createElementVNode(
                           "text",
                           {
                             class: "legend-dot",
-                            style: vue.normalizeStyle({ background: $setup.pieColor(index2) })
+                            style: vue.normalizeStyle({ background: segment.color })
                           },
                           null,
                           4
@@ -7138,14 +8027,14 @@ if (uni.restoreGlobal) {
                           vue.createElementVNode(
                             "text",
                             null,
-                            vue.toDisplayString(item.name),
+                            vue.toDisplayString(segment.name),
                             1
                             /* TEXT */
                           ),
                           vue.createElementVNode(
                             "text",
                             null,
-                            vue.toDisplayString(item.percent.toFixed(1)) + "%",
+                            vue.toDisplayString(segment.percent.toFixed(1)) + "%",
                             1
                             /* TEXT */
                           )
@@ -7167,7 +8056,7 @@ if (uni.restoreGlobal) {
                   vue.renderList($setup.categoryStats, (item) => {
                     return vue.openBlock(), vue.createElementBlock("view", {
                       key: item.key,
-                      class: "category-row",
+                      class: "category-row press",
                       onClick: ($event) => $setup.goCategoryDetail(item)
                     }, [
                       vue.createElementVNode("view", { class: "category-row-top" }, [
@@ -7277,10 +8166,14 @@ if (uni.restoreGlobal) {
             key: $setup.themeStore.id,
             class: "picker-mask",
             style: vue.normalizeStyle($setup.themeStore.cssVariables),
-            onClick: vue.withModifiers($setup.closePicker, ["self"])
+            onClick: $setup.closePicker
           },
           [
-            vue.createElementVNode("view", { class: "date-picker" }, [
+            vue.createElementVNode("view", {
+              class: "date-picker",
+              onClick: _cache[0] || (_cache[0] = vue.withModifiers(() => {
+              }, ["stop"]))
+            }, [
               vue.createElementVNode("view", { class: "picker-handle" }),
               vue.createElementVNode("view", { class: "picker-tabs" }, [
                 (vue.openBlock(), vue.createElementBlock(
@@ -7391,8 +8284,9 @@ if (uni.restoreGlobal) {
       /* STABLE_FRAGMENT */
     );
   }
-  const PagesLedgerExpenseStatistics = /* @__PURE__ */ _export_sfc(_sfc_main$2h, [["render", _sfc_render$2g], ["__scopeId", "data-v-382d220b"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/expense-statistics.vue"]]);
-  const _sfc_main$2g = {
+  const PagesLedgerExpenseStatistics = /* @__PURE__ */ _export_sfc(_sfc_main$2n, [["render", _sfc_render$2m], ["__scopeId", "data-v-382d220b"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/expense-statistics.vue"]]);
+  const PAGE_SIZE = 30;
+  const _sfc_main$2m = {
     __name: "category-transactions",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -7402,11 +8296,12 @@ if (uni.restoreGlobal) {
       const startDate = vue.ref("");
       const endDate = vue.ref("");
       const valid = vue.ref(false);
-      const categories = vue.ref([]);
       const transactions = vue.ref([]);
+      const totalCount = vue.ref(0);
+      const nextCursor = vue.ref(null);
       const loading = vue.ref(false);
+      const loadingMore = vue.ref(false);
       let requestId = 0;
-      const categoryMap = vue.computed(() => buildCategoryMap(categories.value));
       const transactionGroups = vue.computed(() => {
         const groups = /* @__PURE__ */ new Map();
         transactions.value.forEach((item) => {
@@ -7433,28 +8328,41 @@ if (uni.restoreGlobal) {
         if (valid.value)
           load();
       });
-      async function load() {
-        const currentRequest = ++requestId;
-        loading.value = true;
+      onReachBottom(() => loadMore());
+      function loadMore() {
+        load({ append: true });
+      }
+      async function load({ append = false } = {}) {
+        if (append && (!nextCursor.value || loadingMore.value))
+          return;
+        const currentRequest = append ? requestId : ++requestId;
+        if (append)
+          loadingMore.value = true;
+        else
+          loading.value = true;
         try {
-          const [categoryData, transactionData] = await Promise.all([
-            appApi.listCategories(),
-            appApi.listTransactions({ startDate: startDate.value, endDate: endDate.value })
-          ]);
+          const page2 = await appApi.listTransactions({
+            startDate: startDate.value,
+            endDate: endDate.value,
+            categorySource: categorySource.value,
+            categoryId: categoryId.value,
+            cursor: append ? nextCursor.value : void 0,
+            limit: PAGE_SIZE
+          });
           if (currentRequest !== requestId)
             return;
-          categories.value = categoryData;
-          transactions.value = transactionData.filter((item) => {
-            const source = item.categorySource || "CUSTOM";
-            const id = source === "SYSTEM" ? item.systemCategoryId : item.categoryId;
-            return source === categorySource.value && String(id) === String(categoryId.value);
-          });
+          const items = (page2 == null ? void 0 : page2.items) || [];
+          transactions.value = append ? transactions.value.concat(items) : items;
+          totalCount.value = Number((page2 == null ? void 0 : page2.total) || 0);
+          nextCursor.value = (page2 == null ? void 0 : page2.nextCursor) || null;
         } catch (error2) {
           if (currentRequest === requestId)
             showRequestError(error2);
         } finally {
-          if (currentRequest === requestId)
+          if (currentRequest === requestId) {
             loading.value = false;
+            loadingMore.value = false;
+          }
         }
       }
       function safeDecode(value2) {
@@ -7463,18 +8371,6 @@ if (uni.restoreGlobal) {
         } catch {
           return value2;
         }
-      }
-      function resolveCategoryName(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return (cat == null ? void 0 : cat.name) || "分类已停用或删除";
-      }
-      function getCategoryIcon(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return categoryIcon(cat == null ? void 0 : cat.name, item.transactionType);
-      }
-      function getCategoryImage(item) {
-        const cat = resolveCategory(item, categoryMap.value);
-        return (cat == null ? void 0 : cat.imageUrl) || "";
       }
       function goEdit(item) {
         uni.navigateTo({ url: `/pages/ledger/transaction-form?id=${item.id}` });
@@ -7496,12 +8392,14 @@ if (uni.restoreGlobal) {
           }
         });
       }
-      const __returned__ = { categorySource, categoryId, categoryName, startDate, endDate, valid, categories, transactions, loading, get requestId() {
+      const __returned__ = { categorySource, categoryId, categoryName, startDate, endDate, valid, transactions, totalCount, nextCursor, loading, loadingMore, get requestId() {
         return requestId;
       }, set requestId(v2) {
         requestId = v2;
-      }, categoryMap, transactionGroups, load, safeDecode, resolveCategoryName, getCategoryIcon, getCategoryImage, goEdit, remove: remove2, computed: vue.computed, ref: vue.ref, get onLoad() {
+      }, PAGE_SIZE, transactionGroups, loadMore, load, safeDecode, goEdit, remove: remove2, computed: vue.computed, ref: vue.ref, get onLoad() {
         return onLoad;
+      }, get onReachBottom() {
+        return onReachBottom;
       }, get onShow() {
         return onShow;
       }, get appApi() {
@@ -7512,20 +8410,14 @@ if (uni.restoreGlobal) {
         return formatDayLabel;
       }, get showRequestError() {
         return showRequestError;
-      }, get buildCategoryMap() {
-        return buildCategoryMap;
-      }, get categoryIcon() {
-        return categoryIcon;
-      }, get resolveCategory() {
-        return resolveCategory;
-      }, get themeStore() {
+      }, CategoryIcon, get themeStore() {
         return themeStore;
       } };
       Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
       return __returned__;
     }
   };
-  function _sfc_render$2f(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2l(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
@@ -7559,7 +8451,7 @@ if (uni.restoreGlobal) {
               vue.createElementVNode(
                 "text",
                 { class: "muted" },
-                vue.toDisplayString($setup.transactions.length) + " 笔",
+                vue.toDisplayString($setup.totalCount) + " 笔",
                 1
                 /* TEXT */
               )
@@ -7609,17 +8501,16 @@ if (uni.restoreGlobal) {
                             onClick: ($event) => $setup.goEdit(item)
                           }, [
                             vue.createElementVNode("view", { class: "icon category-icon-bg" }, [
-                              vue.createElementVNode(
-                                "text",
-                                { class: "icon-emoji" },
-                                vue.toDisplayString($setup.getCategoryIcon(item)),
-                                1
-                                /* TEXT */
-                              ),
-                              $setup.getCategoryImage(item) ? (vue.openBlock(), vue.createElementBlock("image", {
+                              vue.createVNode($setup["CategoryIcon"], {
+                                name: item.categoryName || $setup.categoryName,
+                                type: item.transactionType,
+                                "icon-key": item.categoryIconKey || "",
+                                size: 42
+                              }, null, 8, ["name", "type", "icon-key"]),
+                              item.categoryImageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
                                 key: 0,
                                 class: "icon-image",
-                                src: $setup.getCategoryImage(item),
+                                src: item.categoryImageUrl,
                                 mode: "aspectFill"
                               }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true)
                             ]),
@@ -7627,7 +8518,7 @@ if (uni.restoreGlobal) {
                               vue.createElementVNode(
                                 "text",
                                 { class: "item-name" },
-                                vue.toDisplayString($setup.resolveCategoryName(item)),
+                                vue.toDisplayString(item.categoryName || $setup.categoryName),
                                 1
                                 /* TEXT */
                               ),
@@ -7664,7 +8555,18 @@ if (uni.restoreGlobal) {
                 }),
                 128
                 /* KEYED_FRAGMENT */
-              ))
+              )),
+              $setup.nextCursor ? (vue.openBlock(), vue.createElementBlock(
+                "view",
+                {
+                  key: 0,
+                  class: "load-more",
+                  onClick: $setup.loadMore
+                },
+                vue.toDisplayString($setup.loadingMore ? "加载中…" : "加载更多"),
+                1
+                /* TEXT */
+              )) : vue.createCommentVNode("v-if", true)
             ]))
           ],
           64
@@ -7675,19 +8577,34 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesLedgerCategoryTransactions = /* @__PURE__ */ _export_sfc(_sfc_main$2g, [["render", _sfc_render$2f], ["__scopeId", "data-v-0237c60a"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/category-transactions.vue"]]);
+  const PagesLedgerCategoryTransactions = /* @__PURE__ */ _export_sfc(_sfc_main$2m, [["render", _sfc_render$2l], ["__scopeId", "data-v-0237c60a"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/category-transactions.vue"]]);
   const CATEGORY_PAGE_SIZE = 12;
-  const _sfc_main$2f = {
+  const _sfc_main$2l = {
     __name: "transaction-form",
     setup(__props, { expose: __expose }) {
       __expose();
+      const pageInstance = vue.getCurrentInstance();
       const mascots = vue.computed(() => themeStore.currentTheme.mascots || null);
       const headerCat = vue.computed(() => {
         var _a2;
         return ((_a2 = mascots.value) == null ? void 0 : _a2.smile) || themeStore.currentTheme.mascot || "";
       });
       const categories = vue.ref([]);
+      const recent = vue.ref({ expense: [], income: [] });
+      const recentNotes = vue.ref([]);
+      const noteFocused = vue.ref(false);
+      const noteOpening = vue.ref(false);
+      const noteKeyboardOpen = vue.ref(false);
+      const templateFocused = vue.ref(false);
+      const lockedPageHeight = vue.ref(0);
+      const windowHeight = vue.ref(0);
+      const templates = vue.ref([]);
+      const saveVisible = vue.ref(false);
+      const templateName = vue.ref("");
+      const rememberAmount = vue.ref(false);
+      const savingTemplate = vue.ref(false);
       const currentCategoryPage = vue.ref(0);
+      const swiperHeight = vue.ref(estimateSwiperHeight());
       const failedImageKeys = vue.ref(/* @__PURE__ */ new Set());
       const editingId = vue.ref(null);
       const submitting = vue.ref(false);
@@ -7697,13 +8614,15 @@ if (uni.restoreGlobal) {
       const amountExpression = vue.ref("");
       const keyboardHeight = vue.ref(0);
       let keyboardHandler = null;
+      let noteBlurTimer = null;
+      let softInputTimers = [];
       const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
       const form = vue.reactive({ categoryId: null, categorySource: null, transactionType: "EXPENSE", amount: "", occurredOn: formatDate(/* @__PURE__ */ new Date()), note: "" });
       const keypadKeys = [
         { label: "7", action: "7" },
         { label: "8", action: "8" },
         { label: "9", action: "9" },
-        { label: "🗓 今天", action: "date", className: "date-key" },
+        { label: "今天", action: "date", className: "date-key" },
         { label: "4", action: "4" },
         { label: "5", action: "5" },
         { label: "6", action: "6" },
@@ -7717,49 +8636,355 @@ if (uni.restoreGlobal) {
         { label: "⌫", action: "delete", className: "utility-key" },
         { label: "完成", action: "submit", className: "submit-key" }
       ];
-      const filteredCategories = vue.computed(() => categories.value.filter((item) => item.transactionType === form.transactionType && (item.source !== "SYSTEM" || item.status === "ACTIVE")));
+      const filteredCategories = vue.computed(() => {
+        const items = categories.value.filter((item) => item.transactionType === form.transactionType && (item.source !== "SYSTEM" || item.status === "ACTIVE"));
+        const ranked = (form.transactionType === "INCOME" ? recent.value.income : recent.value.expense) || [];
+        const rank = new Map(ranked.map((item, index2) => [`${item.categorySource}:${item.categoryId}`, index2]));
+        return items.map((item, index2) => ({ item, index: index2 })).sort((left, right) => {
+          const leftRank = rank.has(`${left.item.source}:${left.item.id}`) ? rank.get(`${left.item.source}:${left.item.id}`) : Number.MAX_SAFE_INTEGER;
+          const rightRank = rank.has(`${right.item.source}:${right.item.id}`) ? rank.get(`${right.item.source}:${right.item.id}`) : Number.MAX_SAFE_INTEGER;
+          if (leftRank !== rightRank)
+            return leftRank - rightRank;
+          return left.index - right.index;
+        }).map((entry) => entry.item);
+      });
       const categoryPages = vue.computed(() => Array.from(
         { length: Math.ceil(filteredCategories.value.length / CATEGORY_PAGE_SIZE) },
-        (_2, index2) => filteredCategories.value.slice(index2 * CATEGORY_PAGE_SIZE, (index2 + 1) * CATEGORY_PAGE_SIZE)
+        (_2, index2) => filteredCategories.value.slice(index2 * CATEGORY_PAGE_SIZE, index2 * CATEGORY_PAGE_SIZE + CATEGORY_PAGE_SIZE)
       ));
+      function categorySwiperHeight(rows) {
+        var _a2;
+        try {
+          const info = typeof uni.getWindowInfo === "function" ? uni.getWindowInfo() : uni.getSystemInfoSync();
+          const width = info.windowWidth || 375;
+          const rpx = (value2) => value2 * width / 750;
+          const count = Math.max(1, Math.min(3, rows));
+          const rowBlock = rpx(152);
+          const contentHeight = count * rowBlock + Math.max(0, count - 1) * rpx(28);
+          if (count < 3)
+            return Math.ceil(contentHeight);
+          const windowHeight2 = info.windowHeight || info.screenHeight || 812;
+          const status = info.statusBarHeight || 0;
+          const safeBottom = ((_a2 = info.safeAreaInsets) == null ? void 0 : _a2.bottom) || 0;
+          const keyboard = rpx(10 + 64 + 6 + 108 * 4 + 12 * 3 + 8) + safeBottom;
+          const chrome = status + rpx(8 + 76 + 70 + 88 + 36);
+          const available = windowHeight2 - chrome - keyboard;
+          return Math.ceil(Math.max(contentHeight, available));
+        } catch {
+          return 200;
+        }
+      }
+      function estimateSwiperHeight() {
+        return categorySwiperHeight(3);
+      }
+      function updateCategorySwiperHeight() {
+        const page2 = categoryPages.value[currentCategoryPage.value] || [];
+        const rows = Math.max(1, Math.ceil(page2.length / 4) || 1);
+        vue.nextTick(() => {
+          const query = uni.createSelectorQuery();
+          if (pageInstance == null ? void 0 : pageInstance.proxy)
+            query.in(pageInstance.proxy);
+          query.select(".category-section").boundingClientRect();
+          query.select(".category-tools").boundingClientRect();
+          query.select(".category-dots").boundingClientRect();
+          query.exec((rects) => {
+            const section = rects == null ? void 0 : rects[0];
+            const tools = rects == null ? void 0 : rects[1];
+            const dots = rects == null ? void 0 : rects[2];
+            let padding = 0;
+            try {
+              const info = typeof uni.getWindowInfo === "function" ? uni.getWindowInfo() : uni.getSystemInfoSync();
+              const rpx = (value2) => value2 * (info.windowWidth || 375) / 750;
+              padding = rpx(20);
+            } catch {
+            }
+            const measured = Math.floor(((section == null ? void 0 : section.height) || 0) - ((tools == null ? void 0 : tools.height) || 0) - ((dots == null ? void 0 : dots.height) || 0) - padding);
+            const area = measured > 80 ? measured : categorySwiperHeight(rows);
+            swiperHeight.value = area;
+          });
+        });
+      }
       const displayAmount = vue.computed(() => amountExpression.value || "0.00");
+      const isSelectedToday = vue.computed(() => form.occurredOn === formatDate(/* @__PURE__ */ new Date()));
+      const dateKeyLabel = vue.computed(() => {
+        if (isSelectedToday.value || !form.occurredOn)
+          return "今天";
+        const year = Number(form.occurredOn.slice(0, 4));
+        const month = Number(form.occurredOn.slice(5, 7));
+        const day = Number(form.occurredOn.slice(8, 10));
+        if (year === (/* @__PURE__ */ new Date()).getFullYear())
+          return `${month}月${day}日`;
+        return `${String(year).slice(2)}/${month}/${day}`;
+      });
+      const pageStyle = vue.computed(() => {
+        const style = { ...themeStore.cssVariables };
+        if (lockedPageHeight.value) {
+          style.height = `${lockedPageHeight.value}px`;
+          style.minHeight = `${lockedPageHeight.value}px`;
+        }
+        return style;
+      });
+      const keyboardLift = vue.computed(() => {
+        if (keyboardHeight.value <= 0)
+          return 0;
+        if (lockedPageHeight.value && windowHeight.value && windowHeight.value < lockedPageHeight.value - 48)
+          return 0;
+        return keyboardHeight.value;
+      });
+      const entryPanelStyle = vue.computed(() => noteKeyboardOpen.value && keyboardLift.value > 0 ? { bottom: `${keyboardLift.value}px` } : {});
+      const templateMaskStyle = vue.computed(() => templateFocused.value && keyboardLift.value > 0 ? { paddingBottom: `${keyboardLift.value}px` } : void 0);
+      const visibleRecentNotes = vue.computed(() => {
+        const seen = /* @__PURE__ */ new Set();
+        const notes = [];
+        const categorySelected = Boolean(form.categoryId && form.categorySource);
+        for (const item of recentNotes.value) {
+          if (item.transactionType !== form.transactionType)
+            continue;
+          if (categorySelected && (Number(item.categoryId) !== Number(form.categoryId) || item.categorySource !== form.categorySource))
+            continue;
+          const text = String(item.note || "").trim();
+          if (!text || seen.has(text))
+            continue;
+          seen.add(text);
+          notes.push(text);
+          if (notes.length >= 12)
+            break;
+        }
+        return notes;
+      });
+      const recentNotesVisible = vue.computed(() => noteKeyboardOpen.value && visibleRecentNotes.value.length > 0);
       const calendarCells = vue.computed(() => {
         const firstWeekday = (new Date(calendarYear.value, calendarMonth.value, 1).getDay() + 6) % 7;
         const daysInMonth = new Date(calendarYear.value, calendarMonth.value + 1, 0).getDate();
         return [...Array.from({ length: firstWeekday }, () => ({})), ...Array.from({ length: daysInMonth }, (_2, index2) => ({ day: index2 + 1 }))];
       });
-      onLoad(load);
+      function keyLabel(key) {
+        if (key.action !== "submit")
+          return key.label;
+        if (submitting.value)
+          return "保存中";
+        if (mascots.value)
+          return "保存喵";
+        return editingId.value ? "保存修改" : "完成";
+      }
+      onLoad((options2) => {
+        lockedPageHeight.value = readWindowHeight();
+        windowHeight.value = lockedPageHeight.value;
+        lockSoftInput();
+        load(options2);
+      });
+      onReady(() => {
+        lockSoftInput();
+        updateCategorySwiperHeight();
+      });
+      vue.watch(() => {
+        const page2 = categoryPages.value[currentCategoryPage.value] || [];
+        return [page2.length, currentCategoryPage.value];
+      }, updateCategorySwiperHeight);
       if (typeof uni.onKeyboardHeightChange === "function") {
         keyboardHandler = ({ height }) => {
-          keyboardHeight.value = height;
+          const next = Math.max(0, Number(height) || 0);
+          const forNote = noteFocused.value || noteOpening.value || noteKeyboardOpen.value;
+          const forTemplate = templateFocused.value;
+          if (next > 0 && !forNote && !forTemplate)
+            return;
+          keyboardHeight.value = next;
+          if (next > 0 && forNote && !forTemplate)
+            noteKeyboardOpen.value = true;
+          syncWindowHeight();
+          if (next > 0)
+            resetPageScroll();
+          else {
+            closeNoteKeyboard();
+            scheduleSoftInputLock();
+          }
         };
         uni.onKeyboardHeightChange(keyboardHandler);
       }
       onShow(() => {
-        keyboardHeight.value = 0;
+        closeNoteKeyboard();
+        templateFocused.value = false;
+        lockSoftInput();
+        updateCategorySwiperHeight();
       });
+      if (typeof uni.onWindowResize === "function")
+        uni.onWindowResize(onWindowResize);
       onUnload(() => {
         if (keyboardHandler && typeof uni.offKeyboardHeightChange === "function")
           uni.offKeyboardHeightChange(keyboardHandler);
+        if (typeof uni.offWindowResize === "function")
+          uni.offWindowResize(onWindowResize);
+        if (noteBlurTimer)
+          clearTimeout(noteBlurTimer);
+        softInputTimers.forEach((timer) => clearTimeout(timer));
       });
+      function readWindowHeight() {
+        try {
+          const info = typeof uni.getWindowInfo === "function" ? uni.getWindowInfo() : uni.getSystemInfoSync();
+          return info.windowHeight || info.screenHeight || 0;
+        } catch {
+          return 0;
+        }
+      }
+      function syncWindowHeight() {
+        const next = readWindowHeight();
+        if (next)
+          windowHeight.value = next;
+      }
+      function resetPageScroll() {
+        try {
+          if (typeof document === "undefined")
+            return;
+          document.documentElement.scrollTop = 0;
+          document.body.scrollTop = 0;
+        } catch {
+        }
+      }
+      function lockSoftInput() {
+        try {
+          plus.webview.currentWebview().setStyle({ softinputMode: "nothing" });
+        } catch {
+        }
+        resetPageScroll();
+      }
+      function scheduleSoftInputLock() {
+        softInputTimers.forEach((timer) => clearTimeout(timer));
+        softInputTimers = [400].map((delay) => setTimeout(() => {
+          if (noteFocused.value || noteOpening.value || templateFocused.value || keyboardHeight.value > 0)
+            return;
+          lockSoftInput();
+        }, delay));
+      }
+      function onWindowResize() {
+        syncWindowHeight();
+        if (noteKeyboardOpen.value || noteOpening.value || keyboardHeight.value > 0 || templateFocused.value) {
+          resetPageScroll();
+          return;
+        }
+        if (lockedPageHeight.value && windowHeight.value && windowHeight.value < lockedPageHeight.value - 48) {
+          resetPageScroll();
+          return;
+        }
+        updateCategorySwiperHeight();
+      }
+      function closeNoteKeyboard() {
+        keyboardHeight.value = 0;
+        noteKeyboardOpen.value = false;
+        noteOpening.value = false;
+        noteFocused.value = false;
+        resetPageScroll();
+      }
       function goBack() {
         uni.navigateBack({ delta: 1, fail: () => uni.switchTab({ url: "/pages/ledger/index" }) });
       }
       function dismissKeyboard() {
+        noteFocused.value = false;
+        noteOpening.value = false;
         if (typeof uni.hideKeyboard === "function")
           uni.hideKeyboard();
+      }
+      function onNoteFocus() {
+        if (noteBlurTimer)
+          clearTimeout(noteBlurTimer);
+        softInputTimers.forEach((timer) => clearTimeout(timer));
+        noteOpening.value = true;
+        noteFocused.value = true;
+        if (keyboardHeight.value > 0)
+          noteKeyboardOpen.value = true;
+      }
+      function onNoteBlur() {
+        if (noteBlurTimer)
+          clearTimeout(noteBlurTimer);
+        noteBlurTimer = setTimeout(() => {
+          if (noteFocused.value || noteOpening.value)
+            return;
+          noteKeyboardOpen.value = false;
+          if (!templateFocused.value)
+            keyboardHeight.value = 0;
+          resetPageScroll();
+        }, 280);
+        scheduleSoftInputLock();
+      }
+      function openNoteInput() {
+        noteOpening.value = true;
+        noteFocused.value = false;
+        vue.nextTick(() => {
+          noteFocused.value = true;
+        });
+      }
+      function onTemplateFocus() {
+        templateFocused.value = true;
+      }
+      function onTemplateBlur() {
+        templateFocused.value = false;
+        setTimeout(() => {
+          if (!templateFocused.value && !noteFocused.value && !noteOpening.value)
+            keyboardHeight.value = 0;
+        }, 280);
+        scheduleSoftInputLock();
+      }
+      function applyRecentNote(note) {
+        if (noteBlurTimer)
+          clearTimeout(noteBlurTimer);
+        softInputTimers.forEach((timer) => clearTimeout(timer));
+        form.note = form.note === note ? "" : note;
+        noteOpening.value = true;
+        noteKeyboardOpen.value = true;
+        noteFocused.value = false;
+        vue.nextTick(() => {
+          noteFocused.value = true;
+        });
+      }
+      function normalizeRecentNotes(data) {
+        if (!Array.isArray(data))
+          return [];
+        return data.map((item) => ({
+          note: String((item == null ? void 0 : item.note) || "").trim(),
+          transactionType: item == null ? void 0 : item.transactionType,
+          categorySource: item == null ? void 0 : item.categorySource,
+          categoryId: Number(item == null ? void 0 : item.categoryId)
+        })).filter((item) => item.note && item.categoryId);
+      }
+      async function fetchRecentNotes() {
+        try {
+          const data = await appApi.listRecentNotes();
+          if (Array.isArray(data))
+            return normalizeRecentNotes(data);
+        } catch {
+        }
+        const end = /* @__PURE__ */ new Date();
+        const start = /* @__PURE__ */ new Date();
+        start.setMonth(start.getMonth() - 6);
+        try {
+          const page2 = await appApi.listTransactions({ startDate: formatDate(start), endDate: formatDate(end), limit: 50 });
+          return normalizeRecentNotes(((page2 == null ? void 0 : page2.items) || []).map((item) => ({
+            note: item.note,
+            transactionType: item.transactionType,
+            categorySource: item.categorySource,
+            categoryId: item.categorySource === "SYSTEM" ? item.systemCategoryId : item.categoryId
+          })));
+        } catch {
+          return [];
+        }
       }
       async function load(options2 = {}) {
         const id = Number(options2.id);
         const validId = Number.isInteger(id) && id > 0;
         try {
-          const [categoryData, transaction] = await Promise.all([
+          const [categoryData, transaction, recentData, templateData, noteData] = await Promise.all([
             appApi.listCategories(),
-            validId ? appApi.getTransaction(id) : Promise.resolve(null)
+            validId ? appApi.getTransaction(id) : Promise.resolve(null),
+            appApi.listRecentCategories().catch(() => ({ expense: [], income: [] })),
+            appApi.listTransactionTemplates().catch(() => []),
+            fetchRecentNotes()
           ]);
           categories.value = categoryData;
+          recent.value = recentData || { expense: [], income: [] };
+          templates.value = templateData || [];
+          recentNotes.value = noteData || [];
           failedImageKeys.value = /* @__PURE__ */ new Set();
           currentCategoryPage.value = 0;
+          updateCategorySwiperHeight();
           if (!transaction)
             return;
           editingId.value = id;
@@ -7771,6 +8996,8 @@ if (uni.restoreGlobal) {
             note: transaction.note || ""
           });
           amountExpression.value = Number(transaction.amount).toFixed(2);
+          const selectedIndex = filteredCategories.value.findIndex((item) => isSelectedCategory(item));
+          currentCategoryPage.value = selectedIndex >= 0 ? Math.floor(selectedIndex / CATEGORY_PAGE_SIZE) : 0;
         } catch (error2) {
           showRequestError(error2);
         }
@@ -7787,6 +9014,104 @@ if (uni.restoreGlobal) {
       function selectCategory(item) {
         form.categoryId = item.id;
         form.categorySource = item.source;
+      }
+      function templateLabel(tpl) {
+        if (tpl.amount === null || tpl.amount === void 0 || tpl.amount === "")
+          return tpl.name;
+        return `${tpl.name} ¥${Number(tpl.amount).toFixed(2)}`;
+      }
+      function applyTemplate(tpl) {
+        form.transactionType = tpl.transactionType;
+        form.note = tpl.note || "";
+        if (tpl.categoryAvailable) {
+          form.categoryId = tpl.categoryId;
+          form.categorySource = tpl.categorySource;
+        } else {
+          form.categoryId = null;
+          form.categorySource = null;
+          uni.showToast({ title: "分类已停用，请重新选择", icon: "none" });
+        }
+        if (tpl.amount !== null && tpl.amount !== void 0 && tpl.amount !== "")
+          amountExpression.value = Number(tpl.amount).toFixed(2);
+        const index2 = filteredCategories.value.findIndex((item) => isSelectedCategory(item));
+        currentCategoryPage.value = index2 >= 0 ? Math.floor(index2 / CATEGORY_PAGE_SIZE) : 0;
+      }
+      function openSaveTemplate() {
+        if (!form.categoryId || !form.categorySource)
+          return uni.showToast({ title: "请先选择分类", icon: "none" });
+        templateName.value = "";
+        rememberAmount.value = false;
+        saveVisible.value = true;
+      }
+      function closeSaveTemplate() {
+        saveVisible.value = false;
+      }
+      async function saveTemplate() {
+        if (savingTemplate.value)
+          return;
+        const name2 = templateName.value.trim();
+        if (!name2)
+          return uni.showToast({ title: "请填写模板名称", icon: "none" });
+        let amount2 = null;
+        if (rememberAmount.value) {
+          const calculatedAmount = evaluateExpression(amountExpression.value);
+          if (calculatedAmount === null || calculatedAmount <= 0)
+            return uni.showToast({ title: "请先输入金额", icon: "none" });
+          amount2 = calculatedAmount.toFixed(2);
+        }
+        savingTemplate.value = true;
+        try {
+          await appApi.createTransactionTemplate({
+            name: name2,
+            transactionType: form.transactionType,
+            categorySource: form.categorySource,
+            categoryId: form.categoryId,
+            note: form.note || null,
+            amount: amount2
+          });
+          templates.value = await appApi.listTransactionTemplates();
+          saveVisible.value = false;
+          uni.showToast({ title: "已保存模板", icon: "success" });
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          savingTemplate.value = false;
+        }
+      }
+      function removeTemplate(tpl) {
+        uni.showModal({
+          title: "删除模板",
+          content: `删除「${tpl.name}」？`,
+          success: async ({ confirm }) => {
+            if (!confirm)
+              return;
+            try {
+              await appApi.deleteTransactionTemplate(tpl.id);
+              templates.value = templates.value.filter((item) => item.id !== tpl.id);
+              uni.showToast({ title: "已删除", icon: "success" });
+            } catch (error2) {
+              showRequestError(error2);
+            }
+          }
+        });
+      }
+      function refreshRecent() {
+        appApi.listRecentCategories().then((data) => {
+          if (data)
+            recent.value = data;
+        }).catch(() => {
+        });
+        fetchRecentNotes().then((data) => {
+          recentNotes.value = data;
+        }).catch(() => {
+        });
+      }
+      function rememberRecentNote() {
+        const text = (form.note || "").trim();
+        if (!text || !form.categoryId || !form.categorySource)
+          return;
+        const entry = { note: text, transactionType: form.transactionType, categorySource: form.categorySource, categoryId: Number(form.categoryId) };
+        recentNotes.value = [entry, ...recentNotes.value.filter((item) => !(item.note === text && item.transactionType === entry.transactionType && item.categorySource === entry.categorySource && Number(item.categoryId) === entry.categoryId))];
       }
       function isSelectedCategory(item) {
         return item.id === form.categoryId && item.source === form.categorySource;
@@ -7892,6 +9217,8 @@ if (uni.restoreGlobal) {
           else
             await appApi.createTransaction(payload);
           uni.$emit("ledger:invalidate");
+          rememberRecentNote();
+          refreshRecent();
           uni.showToast({ title: editingId.value ? "已更新" : "已保存", icon: "success" });
           if (editingId.value)
             setTimeout(() => uni.navigateBack(), 450);
@@ -7905,12 +9232,22 @@ if (uni.restoreGlobal) {
           submitting.value = false;
         }
       }
-      const __returned__ = { CATEGORY_PAGE_SIZE, mascots, headerCat, categories, currentCategoryPage, failedImageKeys, editingId, submitting, calendarVisible, calendarYear, calendarMonth, amountExpression, keyboardHeight, get keyboardHandler() {
+      const __returned__ = { pageInstance, CATEGORY_PAGE_SIZE, mascots, headerCat, categories, recent, recentNotes, noteFocused, noteOpening, noteKeyboardOpen, templateFocused, lockedPageHeight, windowHeight, templates, saveVisible, templateName, rememberAmount, savingTemplate, currentCategoryPage, swiperHeight, failedImageKeys, editingId, submitting, calendarVisible, calendarYear, calendarMonth, amountExpression, keyboardHeight, get keyboardHandler() {
         return keyboardHandler;
       }, set keyboardHandler(v2) {
         keyboardHandler = v2;
-      }, weekdays, form, keypadKeys, filteredCategories, categoryPages, displayAmount, calendarCells, goBack, dismissKeyboard, load, selectType, onCategoryPageChange, selectCategory, isSelectedCategory, categoryKey, shouldShowImage, markImageLoadFailed, evaluateExpression, appendNumber, appendOperator, handleKey, dateParts: dateParts2, openCalendar, closeCalendar, previousMonth, nextMonth, selectDate, isSelectedDate, isToday, submit, computed: vue.computed, reactive: vue.reactive, ref: vue.ref, get onLoad() {
+      }, get noteBlurTimer() {
+        return noteBlurTimer;
+      }, set noteBlurTimer(v2) {
+        noteBlurTimer = v2;
+      }, get softInputTimers() {
+        return softInputTimers;
+      }, set softInputTimers(v2) {
+        softInputTimers = v2;
+      }, weekdays, form, keypadKeys, filteredCategories, categoryPages, categorySwiperHeight, estimateSwiperHeight, updateCategorySwiperHeight, displayAmount, isSelectedToday, dateKeyLabel, pageStyle, keyboardLift, entryPanelStyle, templateMaskStyle, visibleRecentNotes, recentNotesVisible, calendarCells, keyLabel, readWindowHeight, syncWindowHeight, resetPageScroll, lockSoftInput, scheduleSoftInputLock, onWindowResize, closeNoteKeyboard, goBack, dismissKeyboard, onNoteFocus, onNoteBlur, openNoteInput, onTemplateFocus, onTemplateBlur, applyRecentNote, normalizeRecentNotes, fetchRecentNotes, load, selectType, onCategoryPageChange, selectCategory, templateLabel, applyTemplate, openSaveTemplate, closeSaveTemplate, saveTemplate, removeTemplate, refreshRecent, rememberRecentNote, isSelectedCategory, categoryKey, shouldShowImage, markImageLoadFailed, evaluateExpression, appendNumber, appendOperator, handleKey, dateParts: dateParts2, openCalendar, closeCalendar, previousMonth, nextMonth, selectDate, isSelectedDate, isToday, submit, computed: vue.computed, getCurrentInstance: vue.getCurrentInstance, nextTick: vue.nextTick, reactive: vue.reactive, ref: vue.ref, watch: vue.watch, get onLoad() {
         return onLoad;
+      }, get onReady() {
+        return onReady;
       }, get onShow() {
         return onShow;
       }, get onUnload() {
@@ -7923,19 +9260,18 @@ if (uni.restoreGlobal) {
         return showRequestError;
       }, get themeStore() {
         return themeStore;
-      }, get categoryIcon() {
-        return categoryIcon;
-      } };
+      }, CategoryIcon };
       Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
       return __returned__;
     }
   };
-  function _sfc_render$2e(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2k(_ctx, _cache, $props, $setup, $data, $options) {
+    const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
         class: "page",
-        style: vue.normalizeStyle($setup.themeStore.cssVariables)
+        style: vue.normalizeStyle($setup.pageStyle)
       },
       [
         vue.createElementVNode("view", { class: "book-header" }, [
@@ -7969,13 +9305,29 @@ if (uni.restoreGlobal) {
           }, null, 8, ["src"])) : (vue.openBlock(), vue.createElementBlock("view", {
             key: 1,
             class: "book-icon"
-          }, "📋"))
+          }, [
+            vue.createVNode(_component_u_icon, {
+              name: "edit-pen",
+              size: "22"
+            })
+          ]))
         ]),
         vue.createElementVNode("view", { class: "type-switch" }, [
           vue.createElementVNode(
             "view",
             {
-              class: vue.normalizeClass(["type", { "active-expense": $setup.form.transactionType === "EXPENSE" }]),
+              class: vue.normalizeClass(["type-indicator", { "indicator-right": $setup.form.transactionType === "INCOME" }])
+            },
+            null,
+            2
+            /* CLASS */
+          ),
+          vue.createElementVNode(
+            "view",
+            {
+              class: vue.normalizeClass(["type", { active: $setup.form.transactionType === "EXPENSE" }]),
+              role: "button",
+              "aria-label": "记支出",
               onClick: _cache[0] || (_cache[0] = ($event) => $setup.selectType("EXPENSE"))
             },
             [
@@ -7987,7 +9339,9 @@ if (uni.restoreGlobal) {
           vue.createElementVNode(
             "view",
             {
-              class: vue.normalizeClass(["type", { "active-income": $setup.form.transactionType === "INCOME" }]),
+              class: vue.normalizeClass(["type", { active: $setup.form.transactionType === "INCOME" }]),
+              role: "button",
+              "aria-label": "记收入",
               onClick: _cache[1] || (_cache[1] = ($event) => $setup.selectType("INCOME"))
             },
             [
@@ -7998,62 +9352,109 @@ if (uni.restoreGlobal) {
           )
         ]),
         vue.createElementVNode("view", { class: "category-section" }, [
-          $setup.categoryPages.length ? (vue.openBlock(), vue.createElementBlock("swiper", {
+          vue.createElementVNode("view", { class: "category-tools" }, [
+            vue.createElementVNode("scroll-view", {
+              "scroll-x": "",
+              class: "template-scroll",
+              "show-scrollbar": false
+            }, [
+              vue.createElementVNode("view", { class: "template-row" }, [
+                (vue.openBlock(true), vue.createElementBlock(
+                  vue.Fragment,
+                  null,
+                  vue.renderList($setup.templates, (tpl) => {
+                    return vue.openBlock(), vue.createElementBlock("view", {
+                      key: tpl.id,
+                      class: "template-chip",
+                      onClick: ($event) => $setup.applyTemplate(tpl),
+                      onLongpress: ($event) => $setup.removeTemplate(tpl)
+                    }, [
+                      vue.createElementVNode(
+                        "text",
+                        null,
+                        vue.toDisplayString($setup.templateLabel(tpl)),
+                        1
+                        /* TEXT */
+                      )
+                    ], 40, ["onClick", "onLongpress"]);
+                  }),
+                  128
+                  /* KEYED_FRAGMENT */
+                )),
+                vue.createElementVNode("view", {
+                  class: "template-chip save-chip",
+                  onClick: $setup.openSaveTemplate
+                }, [
+                  vue.createElementVNode("text", null, "存为模板")
+                ])
+              ])
+            ]),
+            $setup.templates.length ? (vue.openBlock(), vue.createElementBlock("text", {
+              key: 0,
+              class: "template-hint"
+            }, "轻点填入 · 长按删除")) : vue.createCommentVNode("v-if", true)
+          ]),
+          $setup.categoryPages.length ? (vue.openBlock(), vue.createElementBlock("view", {
             key: 0,
-            class: "category-swiper",
-            current: $setup.currentCategoryPage,
-            onChange: $setup.onCategoryPageChange
+            class: "category-body"
           }, [
-            (vue.openBlock(true), vue.createElementBlock(
-              vue.Fragment,
-              null,
-              vue.renderList($setup.categoryPages, (page2, pageIndex) => {
-                return vue.openBlock(), vue.createElementBlock("swiper-item", { key: pageIndex }, [
-                  vue.createElementVNode("view", { class: "category-grid" }, [
-                    (vue.openBlock(true), vue.createElementBlock(
-                      vue.Fragment,
-                      null,
-                      vue.renderList(page2, (item) => {
-                        return vue.openBlock(), vue.createElementBlock("view", {
-                          key: `${item.source}-${item.id}`,
-                          class: vue.normalizeClass(["category-item", { selected: $setup.isSelectedCategory(item) }]),
-                          onClick: ($event) => $setup.selectCategory(item)
-                        }, [
-                          vue.createElementVNode("view", { class: "category-icon" }, [
+            vue.createElementVNode("swiper", {
+              class: "category-swiper",
+              style: vue.normalizeStyle({ height: $setup.swiperHeight + "px" }),
+              current: $setup.currentCategoryPage,
+              onChange: $setup.onCategoryPageChange
+            }, [
+              (vue.openBlock(true), vue.createElementBlock(
+                vue.Fragment,
+                null,
+                vue.renderList($setup.categoryPages, (page2, pageIndex) => {
+                  return vue.openBlock(), vue.createElementBlock("swiper-item", { key: pageIndex }, [
+                    vue.createElementVNode("view", { class: "category-grid" }, [
+                      (vue.openBlock(true), vue.createElementBlock(
+                        vue.Fragment,
+                        null,
+                        vue.renderList(page2, (item) => {
+                          return vue.openBlock(), vue.createElementBlock("view", {
+                            key: `${item.source}-${item.id}`,
+                            class: vue.normalizeClass(["category-item", { selected: $setup.isSelectedCategory(item) }]),
+                            onClick: ($event) => $setup.selectCategory(item)
+                          }, [
+                            vue.createElementVNode("view", { class: "category-icon" }, [
+                              vue.createVNode($setup["CategoryIcon"], {
+                                name: item.name,
+                                type: $setup.form.transactionType,
+                                "icon-key": item.iconKey || "",
+                                size: 52,
+                                color: $setup.isSelectedCategory(item) ? $setup.themeStore.currentTheme.colors.primary : ""
+                              }, null, 8, ["name", "type", "icon-key", "color"]),
+                              $setup.shouldShowImage(item) ? (vue.openBlock(), vue.createElementBlock("image", {
+                                key: 0,
+                                class: "category-image",
+                                src: item.imageUrl,
+                                mode: "aspectFill",
+                                onError: ($event) => $setup.markImageLoadFailed(item)
+                              }, null, 40, ["src", "onError"])) : vue.createCommentVNode("v-if", true)
+                            ]),
                             vue.createElementVNode(
                               "text",
-                              { class: "icon-emoji" },
-                              vue.toDisplayString($setup.categoryIcon(item.name, $setup.form.transactionType)),
+                              { class: "category-name" },
+                              vue.toDisplayString(item.name),
                               1
                               /* TEXT */
-                            ),
-                            $setup.shouldShowImage(item) ? (vue.openBlock(), vue.createElementBlock("image", {
-                              key: 0,
-                              class: "category-image",
-                              src: item.imageUrl,
-                              mode: "aspectFill",
-                              onError: ($event) => $setup.markImageLoadFailed(item)
-                            }, null, 40, ["src", "onError"])) : vue.createCommentVNode("v-if", true)
-                          ]),
-                          vue.createElementVNode(
-                            "text",
-                            { class: "category-name" },
-                            vue.toDisplayString(item.name),
-                            1
-                            /* TEXT */
-                          )
-                        ], 10, ["onClick"]);
-                      }),
-                      128
-                      /* KEYED_FRAGMENT */
-                    ))
-                  ])
-                ]);
-              }),
-              128
-              /* KEYED_FRAGMENT */
-            ))
-          ], 40, ["current"])) : (vue.openBlock(), vue.createElementBlock("view", {
+                            )
+                          ], 10, ["onClick"]);
+                        }),
+                        128
+                        /* KEYED_FRAGMENT */
+                      ))
+                    ])
+                  ]);
+                }),
+                128
+                /* KEYED_FRAGMENT */
+              ))
+            ], 44, ["current"])
+          ])) : (vue.openBlock(), vue.createElementBlock("view", {
             key: 1,
             class: "empty-category"
           }, [
@@ -8095,7 +9496,7 @@ if (uni.restoreGlobal) {
             ))
           ])) : vue.createCommentVNode("v-if", true)
         ]),
-        $setup.keyboardHeight > 0 ? (vue.openBlock(), vue.createElementBlock(
+        $setup.noteKeyboardOpen ? (vue.openBlock(), vue.createElementBlock(
           "view",
           {
             key: 0,
@@ -8111,25 +9512,68 @@ if (uni.restoreGlobal) {
         vue.createElementVNode(
           "view",
           {
-            class: "entry-panel",
-            style: vue.normalizeStyle({ bottom: $setup.keyboardHeight ? $setup.keyboardHeight + "px" : void 0 })
+            class: vue.normalizeClass(["entry-panel", { "above-keyboard": $setup.noteKeyboardOpen }]),
+            style: vue.normalizeStyle($setup.entryPanelStyle)
           },
           [
-            vue.createElementVNode("view", { class: "entry-row" }, [
-              vue.withDirectives(vue.createElementVNode(
-                "input",
-                {
-                  "onUpdate:modelValue": _cache[3] || (_cache[3] = ($event) => $setup.form.note = $event),
-                  class: "note-input",
-                  placeholder: "点击输入备注…",
-                  maxlength: "255",
-                  "adjust-position": false,
-                  onConfirm: $setup.dismissKeyboard
-                },
-                null,
-                544
-                /* NEED_HYDRATION, NEED_PATCH */
-              ), [
+            $setup.recentNotesVisible ? (vue.openBlock(), vue.createElementBlock("scroll-view", {
+              key: 0,
+              "scroll-x": "",
+              class: "recent-note-scroll",
+              "show-scrollbar": false
+            }, [
+              vue.createElementVNode("view", { class: "recent-note-row" }, [
+                (vue.openBlock(true), vue.createElementBlock(
+                  vue.Fragment,
+                  null,
+                  vue.renderList($setup.visibleRecentNotes, (note) => {
+                    return vue.openBlock(), vue.createElementBlock("view", {
+                      key: note,
+                      class: vue.normalizeClass(["recent-note-chip", { selected: $setup.form.note === note }]),
+                      role: "button",
+                      "aria-label": `使用备注 ${note}`,
+                      onClick: vue.withModifiers(($event) => $setup.applyRecentNote(note), ["stop"])
+                    }, [
+                      vue.createElementVNode(
+                        "text",
+                        null,
+                        vue.toDisplayString(note),
+                        1
+                        /* TEXT */
+                      )
+                    ], 10, ["aria-label", "onClick"]);
+                  }),
+                  128
+                  /* KEYED_FRAGMENT */
+                ))
+              ])
+            ])) : vue.createCommentVNode("v-if", true),
+            vue.createElementVNode("view", {
+              class: "note-bar",
+              onClick: $setup.openNoteInput
+            }, [
+              vue.createElementVNode("view", {
+                class: "note-icon",
+                "aria-hidden": "true"
+              }, [
+                vue.createVNode(_component_u_icon, {
+                  name: "edit-pen",
+                  size: "16"
+                })
+              ]),
+              vue.withDirectives(vue.createElementVNode("input", {
+                "onUpdate:modelValue": _cache[3] || (_cache[3] = ($event) => $setup.form.note = $event),
+                class: "note-input",
+                placeholder: "点击输入备注…",
+                maxlength: "255",
+                "confirm-type": "done",
+                focus: $setup.noteFocused,
+                "adjust-position": false,
+                "hold-keyboard": true,
+                onFocus: $setup.onNoteFocus,
+                onBlur: $setup.onNoteBlur,
+                onConfirm: $setup.dismissKeyboard
+              }, null, 40, ["focus"]), [
                 [
                   vue.vModelText,
                   $setup.form.note,
@@ -8138,10 +9582,10 @@ if (uni.restoreGlobal) {
                 ]
               ]),
               vue.createElementVNode("view", { class: "amount-display" }, [
-                vue.createElementVNode("text", { class: "currency" }, "¥"),
+                vue.createElementVNode("text", { class: "amount-currency" }, "¥"),
                 vue.createElementVNode(
                   "text",
-                  null,
+                  { class: "amount-value" },
                   vue.toDisplayString($setup.displayAmount),
                   1
                   /* TEXT */
@@ -8161,15 +9605,42 @@ if (uni.restoreGlobal) {
                       class: vue.normalizeClass(["key", key.className, { loading: key.action === "submit" && $setup.submitting }]),
                       onClick: ($event) => $setup.handleKey(key.action)
                     }, [
-                      $setup.mascots && key.action === "date" ? (vue.openBlock(), vue.createElementBlock("image", {
+                      $setup.mascots && key.action === "date" && $setup.isSelectedToday ? (vue.openBlock(), vue.createElementBlock("image", {
                         key: 0,
                         class: "key-paw",
                         src: $setup.mascots.milk,
                         mode: "aspectFit"
-                      }, null, 8, ["src"])) : (vue.openBlock(), vue.createElementBlock(
+                      }, null, 8, ["src"])) : key.action === "date" ? (vue.openBlock(), vue.createElementBlock(
+                        "view",
+                        {
+                          key: 1,
+                          class: vue.normalizeClass(["key-icon-text", { "date-picked": !$setup.isSelectedToday }])
+                        },
+                        [
+                          $setup.mascots ? (vue.openBlock(), vue.createElementBlock("image", {
+                            key: 0,
+                            class: "key-paw",
+                            src: $setup.mascots.milk,
+                            mode: "aspectFit"
+                          }, null, 8, ["src"])) : (vue.openBlock(), vue.createBlock(_component_u_icon, {
+                            key: 1,
+                            name: "calendar",
+                            size: "14"
+                          })),
+                          vue.createElementVNode(
+                            "text",
+                            null,
+                            vue.toDisplayString($setup.dateKeyLabel),
+                            1
+                            /* TEXT */
+                          )
+                        ],
+                        2
+                        /* CLASS */
+                      )) : (vue.openBlock(), vue.createElementBlock(
                         "text",
-                        { key: 1 },
-                        vue.toDisplayString(key.action === "submit" && $setup.submitting ? "保存中" : key.action === "submit" ? $setup.mascots ? "保存喵" : $setup.editingId ? "保存修改" : key.label : key.label),
+                        { key: 2 },
+                        vue.toDisplayString($setup.keyLabel(key)),
                         1
                         /* TEXT */
                       ))
@@ -8182,18 +9653,22 @@ if (uni.restoreGlobal) {
               512
               /* NEED_PATCH */
             ), [
-              [vue.vShow, $setup.keyboardHeight <= 0]
+              [vue.vShow, !$setup.noteKeyboardOpen]
             ])
           ],
-          4
-          /* STYLE */
+          6
+          /* CLASS, STYLE */
         ),
         $setup.calendarVisible ? (vue.openBlock(), vue.createElementBlock("view", {
           key: 1,
           class: "calendar-mask",
-          onClick: vue.withModifiers($setup.closeCalendar, ["self"])
+          onClick: $setup.closeCalendar
         }, [
-          vue.createElementVNode("view", { class: "calendar-panel" }, [
+          vue.createElementVNode("view", {
+            class: "calendar-panel",
+            onClick: _cache[4] || (_cache[4] = vue.withModifiers(() => {
+            }, ["stop"]))
+          }, [
             vue.createElementVNode("view", { class: "calendar-handle" }),
             vue.createElementVNode("view", { class: "calendar-topbar" }, [
               vue.createElementVNode("view", { class: "calendar-title-wrap" }, [
@@ -8263,21 +9738,90 @@ if (uni.restoreGlobal) {
               ))
             ])
           ])
-        ])) : vue.createCommentVNode("v-if", true)
+        ])) : vue.createCommentVNode("v-if", true),
+        $setup.saveVisible ? (vue.openBlock(), vue.createElementBlock(
+          "view",
+          {
+            key: 2,
+            class: "calendar-mask",
+            style: vue.normalizeStyle($setup.templateMaskStyle),
+            onClick: vue.withModifiers($setup.closeSaveTemplate, ["self"])
+          },
+          [
+            vue.createElementVNode("view", { class: "calendar-panel save-panel" }, [
+              vue.createElementVNode("view", { class: "calendar-handle" }),
+              vue.createElementVNode("text", { class: "calendar-title" }, "存为模板"),
+              vue.withDirectives(vue.createElementVNode(
+                "input",
+                {
+                  "onUpdate:modelValue": _cache[5] || (_cache[5] = ($event) => $setup.templateName = $event),
+                  class: "template-name",
+                  placeholder: "模板名称，例如早餐",
+                  maxlength: "32",
+                  "adjust-position": false,
+                  onFocus: $setup.onTemplateFocus,
+                  onBlur: $setup.onTemplateBlur
+                },
+                null,
+                544
+                /* NEED_HYDRATION, NEED_PATCH */
+              ), [
+                [
+                  vue.vModelText,
+                  $setup.templateName,
+                  void 0,
+                  { trim: true }
+                ]
+              ]),
+              vue.createElementVNode("view", {
+                class: "remember-row",
+                onClick: _cache[6] || (_cache[6] = ($event) => $setup.rememberAmount = !$setup.rememberAmount)
+              }, [
+                vue.createElementVNode(
+                  "text",
+                  {
+                    class: vue.normalizeClass(["remember-box", { checked: $setup.rememberAmount }])
+                  },
+                  vue.toDisplayString($setup.rememberAmount ? "✓" : ""),
+                  3
+                  /* TEXT, CLASS */
+                ),
+                vue.createElementVNode("text", null, "记住当前金额")
+              ]),
+              vue.createElementVNode("text", { class: "template-hint" }, "不记金额时，下次仍手动输入"),
+              vue.createElementVNode("view", { class: "save-actions" }, [
+                vue.createElementVNode("text", { onClick: $setup.closeSaveTemplate }, "取消"),
+                vue.createElementVNode(
+                  "text",
+                  {
+                    class: "save-confirm",
+                    onClick: $setup.saveTemplate
+                  },
+                  vue.toDisplayString($setup.savingTemplate ? "保存中" : "保存"),
+                  1
+                  /* TEXT */
+                )
+              ])
+            ])
+          ],
+          4
+          /* STYLE */
+        )) : vue.createCommentVNode("v-if", true)
       ],
       4
       /* STYLE */
     );
   }
-  const PagesLedgerTransactionForm = /* @__PURE__ */ _export_sfc(_sfc_main$2f, [["render", _sfc_render$2e], ["__scopeId", "data-v-ef724408"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/transaction-form.vue"]]);
-  const _sfc_main$2e = {
+  const PagesLedgerTransactionForm = /* @__PURE__ */ _export_sfc(_sfc_main$2l, [["render", _sfc_render$2k], ["__scopeId", "data-v-ef724408"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/transaction-form.vue"]]);
+  const _sfc_main$2k = {
     __name: "categories",
     setup(__props, { expose: __expose }) {
       __expose();
       const categories = vue.ref([]);
       const editingId = vue.ref(null);
       const uploading = vue.ref(false);
-      const form = vue.reactive({ name: "", imageUrl: "", transactionType: "EXPENSE" });
+      const form = vue.reactive({ name: "", imageUrl: "", transactionType: "EXPENSE", iconKey: "" });
+      const iconList = vue.computed(() => form.transactionType === "INCOME" ? INCOME_ICON_KEY_LIST : EXPENSE_ICON_KEY_LIST);
       onShow(load);
       async function load() {
         try {
@@ -8306,6 +9850,7 @@ if (uni.restoreGlobal) {
         uploading.value = true;
         try {
           form.imageUrl = await appApi.uploadImage(filePath);
+          form.iconKey = "";
           uni.showToast({ title: "图片上传成功", icon: "success" });
         } catch (error2) {
           showRequestError(error2);
@@ -8315,6 +9860,19 @@ if (uni.restoreGlobal) {
       }
       function clearImage() {
         form.imageUrl = "";
+      }
+      function setFormType(type2) {
+        if (form.transactionType !== type2) {
+          form.transactionType = type2;
+          if (form.iconKey && !iconList.value.includes(form.iconKey))
+            form.iconKey = "";
+        }
+      }
+      function pickIcon(key) {
+        const next = form.iconKey === key ? "" : key;
+        form.iconKey = next;
+        if (next)
+          form.imageUrl = "";
       }
       async function save() {
         if (!form.name)
@@ -8339,12 +9897,14 @@ if (uni.restoreGlobal) {
         form.name = item.name;
         form.imageUrl = item.imageUrl || "";
         form.transactionType = item.transactionType;
+        form.iconKey = item.iconKey || "";
       }
       function reset() {
         editingId.value = null;
         form.name = "";
         form.imageUrl = "";
         form.transactionType = "EXPENSE";
+        form.iconKey = "";
       }
       function remove2(item) {
         uni.showModal({ title: "删除自定义分类", content: `确定删除“${item.name}”吗？`, success: async ({ confirm }) => {
@@ -8360,7 +9920,7 @@ if (uni.restoreGlobal) {
           }
         } });
       }
-      const __returned__ = { categories, editingId, uploading, form, load, systemByType, customByType, chooseImage, uploadImage: uploadImage2, clearImage, save, edit, reset, remove: remove2, reactive: vue.reactive, ref: vue.ref, get onShow() {
+      const __returned__ = { categories, editingId, uploading, form, iconList, load, systemByType, customByType, chooseImage, uploadImage: uploadImage2, clearImage, setFormType, pickIcon, save, edit, reset, remove: remove2, reactive: vue.reactive, ref: vue.ref, computed: vue.computed, get onShow() {
         return onShow;
       }, get appApi() {
         return appApi;
@@ -8368,12 +9928,17 @@ if (uni.restoreGlobal) {
         return showRequestError;
       }, get themeStore() {
         return themeStore;
+      }, CategoryIcon, get EXPENSE_ICON_KEY_LIST() {
+        return EXPENSE_ICON_KEY_LIST;
+      }, get INCOME_ICON_KEY_LIST() {
+        return INCOME_ICON_KEY_LIST;
       } };
       Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
       return __returned__;
     }
   };
-  function _sfc_render$2d(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2j(_ctx, _cache, $props, $setup, $data, $options) {
+    const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
@@ -8382,7 +9947,13 @@ if (uni.restoreGlobal) {
       },
       [
         vue.createElementVNode("view", { class: "card form" }, [
-          vue.createElementVNode("text", { class: "form-title" }, "我的自定义分类"),
+          vue.createElementVNode(
+            "text",
+            { class: "form-title" },
+            vue.toDisplayString($setup.editingId ? "编辑自定义分类" : "新建自定义分类"),
+            1
+            /* TEXT */
+          ),
           vue.withDirectives(vue.createElementVNode(
             "input",
             {
@@ -8402,76 +9973,117 @@ if (uni.restoreGlobal) {
               { trim: true }
             ]
           ]),
-          vue.createElementVNode("view", { class: "image-upload-section" }, [
-            vue.createElementVNode("view", { class: "image-upload-heading" }, [
-              vue.createElementVNode("text", { class: "image-upload-title" }, "分类图标"),
-              vue.createElementVNode("text", { class: "image-upload-hint" }, "可选，可从相册选择或拍照")
-            ]),
-            vue.createElementVNode("view", { class: "image-upload-row" }, [
-              vue.createElementVNode("button", {
-                class: "image-upload-button",
-                disabled: $setup.uploading,
-                onClick: $setup.chooseImage
-              }, [
-                vue.createElementVNode("text", { class: "image-upload-icon" }, "＋"),
-                vue.createElementVNode(
-                  "text",
-                  null,
-                  vue.toDisplayString($setup.uploading ? "图片上传中…" : $setup.form.imageUrl ? "更换图片" : "选择图片"),
-                  1
-                  /* TEXT */
-                )
-              ], 8, ["disabled"]),
-              $setup.form.imageUrl ? (vue.openBlock(), vue.createElementBlock("view", {
+          vue.createElementVNode("view", { class: "upload-row" }, [
+            vue.createElementVNode("button", {
+              class: "upload-tile",
+              disabled: $setup.uploading,
+              "aria-label": "选择分类图标",
+              onClick: $setup.chooseImage
+            }, [
+              $setup.form.imageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
                 key: 0,
-                class: "image-preview-wrap"
-              }, [
-                vue.createElementVNode("image", {
-                  class: "form-image-preview",
-                  src: $setup.form.imageUrl,
-                  mode: "aspectFill"
-                }, null, 8, ["src"])
-              ])) : (vue.openBlock(), vue.createElementBlock("view", {
+                class: "upload-preview",
+                src: $setup.form.imageUrl,
+                mode: "aspectFill"
+              }, null, 8, ["src"])) : (vue.openBlock(), vue.createElementBlock("view", {
                 key: 1,
-                class: "image-placeholder"
+                class: "upload-plus"
               }, [
-                vue.createElementVNode("text", { class: "image-placeholder-icon" }, "图"),
-                vue.createElementVNode("text", { class: "image-placeholder-text" }, "未选择")
-              ])),
+                vue.createVNode(_component_u_icon, {
+                  name: "camera",
+                  size: "22"
+                })
+              ]))
+            ], 8, ["disabled"]),
+            vue.createElementVNode("view", { class: "upload-meta" }, [
+              vue.createElementVNode("text", { class: "upload-title" }, "分类图标"),
+              vue.createElementVNode(
+                "text",
+                { class: "upload-hint" },
+                vue.toDisplayString($setup.uploading ? "图片上传中…" : "可选，从相册选择或拍照"),
+                1
+                /* TEXT */
+              ),
               $setup.form.imageUrl && !$setup.uploading ? (vue.openBlock(), vue.createElementBlock("text", {
-                key: 2,
-                class: "clear-image",
+                key: 0,
+                class: "upload-remove",
                 onClick: $setup.clearImage
-              }, "移除")) : vue.createCommentVNode("v-if", true)
+              }, "移除图片")) : vue.createCommentVNode("v-if", true)
             ])
           ]),
-          vue.createElementVNode("view", { class: "type-row" }, [
+          vue.createElementVNode("view", { class: "type-switch" }, [
             vue.createElementVNode(
               "view",
               {
-                class: vue.normalizeClass(["pill", $setup.form.transactionType === "EXPENSE" && "selected-expense"]),
-                onClick: _cache[1] || (_cache[1] = ($event) => $setup.form.transactionType = "EXPENSE")
+                class: vue.normalizeClass(["type-indicator", { "indicator-right": $setup.form.transactionType === "INCOME" }])
               },
-              "支出",
+              null,
               2
               /* CLASS */
             ),
             vue.createElementVNode(
               "view",
               {
-                class: vue.normalizeClass(["pill", $setup.form.transactionType === "INCOME" && "selected-income"]),
-                onClick: _cache[2] || (_cache[2] = ($event) => $setup.form.transactionType = "INCOME")
+                class: vue.normalizeClass(["type", { active: $setup.form.transactionType === "EXPENSE" }]),
+                role: "button",
+                "aria-label": "支出分类",
+                onClick: _cache[1] || (_cache[1] = ($event) => $setup.setFormType("EXPENSE"))
               },
-              "收入",
+              [
+                vue.createElementVNode("text", null, "支出")
+              ],
               2
               /* CLASS */
             ),
-            vue.createElementVNode("button", {
-              class: "small-add",
-              disabled: $setup.uploading,
-              onClick: $setup.save
-            }, vue.toDisplayString($setup.editingId ? "更新" : "添加"), 9, ["disabled"])
-          ])
+            vue.createElementVNode(
+              "view",
+              {
+                class: vue.normalizeClass(["type", { active: $setup.form.transactionType === "INCOME" }]),
+                role: "button",
+                "aria-label": "收入分类",
+                onClick: _cache[2] || (_cache[2] = ($event) => $setup.setFormType("INCOME"))
+              },
+              [
+                vue.createElementVNode("text", null, "收入")
+              ],
+              2
+              /* CLASS */
+            )
+          ]),
+          vue.createElementVNode("text", { class: "picker-title" }, [
+            vue.createTextVNode("线条图标"),
+            vue.createElementVNode("text", { class: "picker-hint" }, "可选一个，未选时按名称自动匹配")
+          ]),
+          vue.createElementVNode("view", { class: "icon-grid" }, [
+            (vue.openBlock(true), vue.createElementBlock(
+              vue.Fragment,
+              null,
+              vue.renderList($setup.iconList, (key) => {
+                return vue.openBlock(), vue.createElementBlock("view", {
+                  key,
+                  class: vue.normalizeClass(["icon-cell", { selected: $setup.form.iconKey === key }]),
+                  role: "button",
+                  "aria-label": `图标 ${key}`,
+                  onClick: ($event) => $setup.pickIcon(key)
+                }, [
+                  vue.createVNode($setup["CategoryIcon"], {
+                    name: $setup.form.name,
+                    type: $setup.form.transactionType,
+                    "icon-key": key,
+                    size: 40,
+                    color: $setup.form.iconKey === key ? $setup.themeStore.currentTheme.colors.primary : ""
+                  }, null, 8, ["name", "type", "icon-key", "color"])
+                ], 10, ["aria-label", "onClick"]);
+              }),
+              128
+              /* KEYED_FRAGMENT */
+            ))
+          ]),
+          vue.createElementVNode("button", {
+            class: "primary-button submit",
+            disabled: $setup.uploading,
+            onClick: $setup.save
+          }, vue.toDisplayString($setup.editingId ? "保存修改" : "添加分类"), 9, ["disabled"])
         ]),
         (vue.openBlock(), vue.createElementBlock(
           vue.Fragment,
@@ -8481,14 +10093,15 @@ if (uni.restoreGlobal) {
               key: type2,
               class: "section"
             }, [
-              vue.createElementVNode(
-                "text",
-                { class: "section-title" },
-                vue.toDisplayString(type2 === "EXPENSE" ? "系统支出分类（后台维护）" : "系统收入分类（后台维护）"),
-                1
-                /* TEXT */
-              ),
-              vue.createElementVNode("view", { class: "category-card" }, [
+              vue.createElementVNode("text", { class: "section-title" }, [
+                vue.createTextVNode(
+                  vue.toDisplayString(type2 === "EXPENSE" ? "系统支出分类" : "系统收入分类"),
+                  1
+                  /* TEXT */
+                ),
+                vue.createElementVNode("text", { class: "section-tag" }, "后台维护")
+              ]),
+              vue.createElementVNode("view", { class: "card category-card" }, [
                 (vue.openBlock(true), vue.createElementBlock(
                   vue.Fragment,
                   null,
@@ -8498,15 +10111,23 @@ if (uni.restoreGlobal) {
                       class: "category-item"
                     }, [
                       vue.createElementVNode("view", { class: "category-main" }, [
-                        item.imageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
-                          key: 0,
-                          class: "category-thumbnail",
-                          src: item.imageUrl,
-                          mode: "aspectFill"
-                        }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
+                        vue.createElementVNode("view", { class: "item-icon" }, [
+                          item.imageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
+                            key: 0,
+                            class: "item-icon-image",
+                            src: item.imageUrl,
+                            mode: "aspectFill"
+                          }, null, 8, ["src"])) : (vue.openBlock(), vue.createBlock($setup["CategoryIcon"], {
+                            key: 1,
+                            name: item.name,
+                            type: item.transactionType,
+                            "icon-key": item.iconKey || "",
+                            size: 40
+                          }, null, 8, ["name", "type", "icon-key"]))
+                        ]),
                         vue.createElementVNode(
                           "text",
-                          null,
+                          { class: "item-name" },
                           vue.toDisplayString(item.name),
                           1
                           /* TEXT */
@@ -8515,7 +10136,7 @@ if (uni.restoreGlobal) {
                       vue.createElementVNode(
                         "text",
                         {
-                          class: vue.normalizeClass(item.status === "ACTIVE" ? "readonly" : "disabled")
+                          class: vue.normalizeClass(item.status === "ACTIVE" ? "item-state" : "item-state disabled")
                         },
                         vue.toDisplayString(item.status === "ACTIVE" ? "系统分类" : "已停用"),
                         3
@@ -8528,7 +10149,7 @@ if (uni.restoreGlobal) {
                 )),
                 !$setup.systemByType(type2).length ? (vue.openBlock(), vue.createElementBlock("view", {
                   key: 0,
-                  class: "empty small-empty"
+                  class: "empty"
                 }, "暂无系统分类")) : vue.createCommentVNode("v-if", true)
               ])
             ]);
@@ -8551,7 +10172,7 @@ if (uni.restoreGlobal) {
                 1
                 /* TEXT */
               ),
-              vue.createElementVNode("view", { class: "category-card" }, [
+              vue.createElementVNode("view", { class: "card category-card" }, [
                 (vue.openBlock(true), vue.createElementBlock(
                   vue.Fragment,
                   null,
@@ -8561,21 +10182,29 @@ if (uni.restoreGlobal) {
                       class: "category-item"
                     }, [
                       vue.createElementVNode("view", { class: "category-main" }, [
-                        item.imageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
-                          key: 0,
-                          class: "category-thumbnail",
-                          src: item.imageUrl,
-                          mode: "aspectFill"
-                        }, null, 8, ["src"])) : vue.createCommentVNode("v-if", true),
+                        vue.createElementVNode("view", { class: "item-icon" }, [
+                          item.imageUrl ? (vue.openBlock(), vue.createElementBlock("image", {
+                            key: 0,
+                            class: "item-icon-image",
+                            src: item.imageUrl,
+                            mode: "aspectFill"
+                          }, null, 8, ["src"])) : (vue.openBlock(), vue.createBlock($setup["CategoryIcon"], {
+                            key: 1,
+                            name: item.name,
+                            type: item.transactionType,
+                            "icon-key": item.iconKey || "",
+                            size: 40
+                          }, null, 8, ["name", "type", "icon-key"]))
+                        ]),
                         vue.createElementVNode(
                           "text",
-                          null,
+                          { class: "item-name" },
                           vue.toDisplayString(item.name),
                           1
                           /* TEXT */
                         )
                       ]),
-                      vue.createElementVNode("view", null, [
+                      vue.createElementVNode("view", { class: "item-actions" }, [
                         vue.createElementVNode("text", {
                           class: "edit",
                           onClick: ($event) => $setup.edit(item)
@@ -8592,7 +10221,7 @@ if (uni.restoreGlobal) {
                 )),
                 !$setup.customByType(type2).length ? (vue.openBlock(), vue.createElementBlock("view", {
                   key: 0,
-                  class: "empty small-empty"
+                  class: "empty"
                 }, "暂无自定义分类")) : vue.createCommentVNode("v-if", true)
               ])
             ]);
@@ -8605,12 +10234,644 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesLedgerCategories = /* @__PURE__ */ _export_sfc(_sfc_main$2e, [["render", _sfc_render$2d], ["__scopeId", "data-v-eb3d6ed0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/categories.vue"]]);
+  const PagesLedgerCategories = /* @__PURE__ */ _export_sfc(_sfc_main$2k, [["render", _sfc_render$2j], ["__scopeId", "data-v-eb3d6ed0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/categories.vue"]]);
+  const _sfc_main$2j = {
+    __name: "budget",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const budgets = vue.ref([]);
+      const loading = vue.ref(true);
+      const saving = vue.ref(false);
+      const now = /* @__PURE__ */ new Date();
+      const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      const form = vue.reactive({ month: "", amount: "" });
+      const formMonthBudget = vue.computed(() => budgets.value.find((budget) => budget.budgetMonth === form.month) || null);
+      onShow(() => {
+        if (!form.month)
+          form.month = currentMonth;
+        load();
+      });
+      async function load() {
+        loading.value = true;
+        try {
+          budgets.value = await appApi.listBudgets();
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          loading.value = false;
+        }
+      }
+      function onMonthChange(event) {
+        form.month = event.detail.value;
+      }
+      function editBudget(budget) {
+        form.month = budget.budgetMonth;
+        form.amount = String(budget.amount);
+      }
+      async function save() {
+        if (!form.month)
+          return uni.showToast({ title: "请选择月份", icon: "none" });
+        const amount2 = Number(form.amount);
+        if (!Number.isFinite(amount2) || amount2 <= 0)
+          return uni.showToast({ title: "预算金额需大于 0", icon: "none" });
+        saving.value = true;
+        try {
+          await appApi.saveBudget({ budgetMonth: form.month, amount: amount2 });
+          uni.showToast({ title: "预算已保存", icon: "success" });
+          form.amount = "";
+          await load();
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          saving.value = false;
+        }
+      }
+      function removeBudget() {
+        const budget = formMonthBudget.value;
+        if (!budget)
+          return;
+        uni.showModal({
+          title: "删除预算",
+          content: `确定删除 ${formatMonth(budget.budgetMonth)} 的预算吗？`,
+          confirmColor: "#ef4444",
+          success: async ({ confirm }) => {
+            if (!confirm)
+              return;
+            try {
+              await appApi.deleteBudget(budget.id);
+              if (form.month === budget.budgetMonth)
+                form.amount = "";
+              uni.showToast({ title: "已删除", icon: "success" });
+              await load();
+            } catch (error2) {
+              showRequestError(error2);
+            }
+          }
+        });
+      }
+      function levelClass(budget) {
+        return budget.usagePercent > 100 ? "over" : budget.usagePercent >= 80 ? "warn" : "";
+      }
+      function barWidth(budget) {
+        return `${Math.min(100, Math.max(budget.usagePercent, budget.spent > 0 ? 2 : 0))}%`;
+      }
+      function remainingText(budget) {
+        return budget.remaining >= 0 ? `剩 ¥${formatAmount(budget.remaining)}` : `超 ¥${formatAmount(Math.abs(Number(budget.remaining)))}`;
+      }
+      function formatMonth(month) {
+        if (!month)
+          return "请选择";
+        const [year, monthPart] = month.split("-");
+        return `${year}年${Number(monthPart)}月`;
+      }
+      const __returned__ = { budgets, loading, saving, now, currentMonth, form, formMonthBudget, load, onMonthChange, editBudget, save, removeBudget, levelClass, barWidth, remainingText, formatMonth, computed: vue.computed, reactive: vue.reactive, ref: vue.ref, get onShow() {
+        return onShow;
+      }, get appApi() {
+        return appApi;
+      }, get formatAmount() {
+        return formatAmount;
+      }, get showRequestError() {
+        return showRequestError;
+      }, get themeStore() {
+        return themeStore;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2i(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["budget-page", `theme-${$setup.themeStore.id}`]),
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", { class: "card form-card" }, [
+          vue.createElementVNode(
+            "text",
+            { class: "section-title" },
+            vue.toDisplayString($setup.formMonthBudget ? "调整预算" : "设置预算"),
+            1
+            /* TEXT */
+          ),
+          vue.createElementVNode("picker", {
+            mode: "date",
+            fields: "month",
+            value: $setup.form.month,
+            onChange: $setup.onMonthChange
+          }, [
+            vue.createElementVNode("view", {
+              class: "field-row press",
+              role: "button",
+              "aria-label": "选择预算月份"
+            }, [
+              vue.createElementVNode("text", { class: "field-label" }, "月份"),
+              vue.createElementVNode(
+                "text",
+                { class: "field-value" },
+                vue.toDisplayString($setup.formatMonth($setup.form.month)),
+                1
+                /* TEXT */
+              ),
+              vue.createElementVNode("text", { class: "field-arrow" }, "›")
+            ])
+          ], 40, ["value"]),
+          vue.createElementVNode("view", { class: "field-row" }, [
+            vue.createElementVNode("text", { class: "field-label" }, "金额"),
+            vue.createElementVNode("view", { class: "amount-input" }, [
+              vue.createElementVNode("text", { class: "currency" }, "¥"),
+              vue.withDirectives(vue.createElementVNode(
+                "input",
+                {
+                  "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.amount = $event),
+                  class: "amount-field",
+                  type: "digit",
+                  placeholder: "0.00",
+                  "placeholder-class": "amount-placeholder",
+                  maxlength: "12"
+                },
+                null,
+                512
+                /* NEED_PATCH */
+              ), [
+                [vue.vModelText, $setup.form.amount]
+              ])
+            ])
+          ]),
+          vue.createElementVNode("button", {
+            class: "primary-button save",
+            loading: $setup.saving,
+            onClick: $setup.save
+          }, "保存预算", 8, ["loading"]),
+          $setup.formMonthBudget ? (vue.openBlock(), vue.createElementBlock("button", {
+            key: 0,
+            class: "danger-link",
+            onClick: $setup.removeBudget
+          }, "删除该月预算")) : vue.createCommentVNode("v-if", true)
+        ]),
+        vue.createElementVNode("view", { class: "card list-card" }, [
+          vue.createElementVNode("text", { class: "section-title" }, "历史预算"),
+          !$setup.budgets.length && !$setup.loading ? (vue.openBlock(), vue.createElementBlock("view", {
+            key: 0,
+            class: "empty"
+          }, "还没有设置过预算，先定一个小目标～")) : vue.createCommentVNode("v-if", true),
+          (vue.openBlock(true), vue.createElementBlock(
+            vue.Fragment,
+            null,
+            vue.renderList($setup.budgets, (budget) => {
+              return vue.openBlock(), vue.createElementBlock("view", {
+                key: budget.id,
+                class: "budget-row press",
+                role: "button",
+                "aria-label": `编辑${$setup.formatMonth(budget.budgetMonth)}预算`,
+                onClick: ($event) => $setup.editBudget(budget)
+              }, [
+                vue.createElementVNode("view", { class: "budget-row-head" }, [
+                  vue.createElementVNode("text", { class: "budget-month" }, [
+                    vue.createTextVNode(
+                      vue.toDisplayString($setup.formatMonth(budget.budgetMonth)),
+                      1
+                      /* TEXT */
+                    ),
+                    budget.budgetMonth === $setup.currentMonth ? (vue.openBlock(), vue.createElementBlock("text", {
+                      key: 0,
+                      class: "current-tag"
+                    }, "本月")) : vue.createCommentVNode("v-if", true)
+                  ]),
+                  vue.createElementVNode(
+                    "text",
+                    {
+                      class: vue.normalizeClass(["budget-remaining", $setup.levelClass(budget)])
+                    },
+                    vue.toDisplayString($setup.remainingText(budget)),
+                    3
+                    /* TEXT, CLASS */
+                  )
+                ]),
+                vue.createElementVNode("view", { class: "budget-track" }, [
+                  vue.createElementVNode(
+                    "view",
+                    {
+                      class: vue.normalizeClass(["budget-fill", $setup.levelClass(budget)]),
+                      style: vue.normalizeStyle({ width: $setup.barWidth(budget) })
+                    },
+                    null,
+                    6
+                    /* CLASS, STYLE */
+                  )
+                ]),
+                vue.createElementVNode("view", { class: "budget-row-foot" }, [
+                  vue.createElementVNode(
+                    "text",
+                    null,
+                    "已用 ¥" + vue.toDisplayString($setup.formatAmount(budget.spent)),
+                    1
+                    /* TEXT */
+                  ),
+                  vue.createElementVNode(
+                    "text",
+                    null,
+                    "预算 ¥" + vue.toDisplayString($setup.formatAmount(budget.amount)) + " · " + vue.toDisplayString(budget.usagePercent) + "%",
+                    1
+                    /* TEXT */
+                  )
+                ])
+              ], 8, ["aria-label", "onClick"]);
+            }),
+            128
+            /* KEYED_FRAGMENT */
+          ))
+        ])
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesLedgerBudget = /* @__PURE__ */ _export_sfc(_sfc_main$2j, [["render", _sfc_render$2i], ["__scopeId", "data-v-b7832991"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/budget.vue"]]);
+  const _sfc_main$2i = {
+    __name: "monthly-report",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const loading = vue.ref(true);
+      const reports = vue.ref([]);
+      function budgetUsage(item) {
+        if (!item.budgetAmount || Number(item.budgetAmount) <= 0)
+          return 0;
+        return Math.round(Number(item.expenseTotal) / Number(item.budgetAmount) * 100);
+      }
+      function goDetail(item) {
+        uni.navigateTo({ url: `/pages/ledger/monthly-report-detail?id=${item.id}` });
+      }
+      async function load() {
+        loading.value = true;
+        try {
+          reports.value = await appApi.listMonthlyReports();
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          loading.value = false;
+        }
+      }
+      onShow(load);
+      const __returned__ = { loading, reports, budgetUsage, goDetail, load, ref: vue.ref, get onShow() {
+        return onShow;
+      }, get appApi() {
+        return appApi;
+      }, get themeStore() {
+        return themeStore;
+      }, get showRequestError() {
+        return showRequestError;
+      }, CustomTabBar };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2h(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["page", `theme-${$setup.themeStore.id}`]),
+        key: $setup.themeStore.id,
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", { class: "filter-card" }, [
+          vue.createElementVNode("view", { class: "page-title" }, "月度账单")
+        ]),
+        $setup.loading ? (vue.openBlock(), vue.createElementBlock("view", {
+          key: 0,
+          class: "loading"
+        }, "加载中…")) : !$setup.reports.length ? (vue.openBlock(), vue.createElementBlock("view", {
+          key: 1,
+          class: "empty-state"
+        }, [
+          vue.createElementVNode("text", null, "还没有月度报告"),
+          vue.createElementVNode("text", { class: "empty-sub" }, "每月 1 号 8 点自动生成上月报告")
+        ])) : (vue.openBlock(), vue.createElementBlock("scroll-view", {
+          key: 2,
+          "scroll-y": "",
+          class: "report-list"
+        }, [
+          (vue.openBlock(true), vue.createElementBlock(
+            vue.Fragment,
+            null,
+            vue.renderList($setup.reports, (item) => {
+              return vue.openBlock(), vue.createElementBlock("view", {
+                key: item.id,
+                class: "card report-card press",
+                onClick: ($event) => $setup.goDetail(item)
+              }, [
+                vue.createElementVNode("view", { class: "report-head" }, [
+                  vue.createElementVNode(
+                    "text",
+                    { class: "report-title" },
+                    vue.toDisplayString(item.title),
+                    1
+                    /* TEXT */
+                  ),
+                  vue.createElementVNode(
+                    "text",
+                    { class: "report-month" },
+                    vue.toDisplayString(item.reportMonth),
+                    1
+                    /* TEXT */
+                  )
+                ]),
+                vue.createElementVNode("view", { class: "report-body" }, [
+                  vue.createElementVNode("view", { class: "report-row" }, [
+                    vue.createElementVNode("text", { class: "report-label" }, "总支出"),
+                    vue.createElementVNode(
+                      "text",
+                      { class: "report-value expense" },
+                      "¥" + vue.toDisplayString(item.expenseTotal),
+                      1
+                      /* TEXT */
+                    )
+                  ]),
+                  vue.createElementVNode("view", { class: "report-row" }, [
+                    vue.createElementVNode("text", { class: "report-label" }, "总收入"),
+                    vue.createElementVNode(
+                      "text",
+                      { class: "report-value income" },
+                      "¥" + vue.toDisplayString(item.incomeTotal),
+                      1
+                      /* TEXT */
+                    )
+                  ]),
+                  vue.createElementVNode("view", { class: "report-row" }, [
+                    vue.createElementVNode("text", { class: "report-label" }, "净结余"),
+                    vue.createElementVNode(
+                      "text",
+                      {
+                        class: vue.normalizeClass(["report-value", item.netAmount >= 0 ? "income" : "expense"])
+                      },
+                      "¥" + vue.toDisplayString(item.netAmount),
+                      3
+                      /* TEXT, CLASS */
+                    )
+                  ]),
+                  item.topCategory ? (vue.openBlock(), vue.createElementBlock("view", {
+                    key: 0,
+                    class: "report-row"
+                  }, [
+                    vue.createElementVNode("text", { class: "report-label" }, "主要消费"),
+                    vue.createElementVNode(
+                      "text",
+                      { class: "report-value" },
+                      vue.toDisplayString(item.topCategory) + " ¥" + vue.toDisplayString(item.topCategoryAmount),
+                      1
+                      /* TEXT */
+                    )
+                  ])) : vue.createCommentVNode("v-if", true)
+                ]),
+                item.budgetAmount ? (vue.openBlock(), vue.createElementBlock("view", {
+                  key: 0,
+                  class: "budget-bar"
+                }, [
+                  vue.createElementVNode("view", { class: "budget-track" }, [
+                    vue.createElementVNode(
+                      "view",
+                      {
+                        class: vue.normalizeClass(["budget-fill", $setup.budgetUsage(item) > 100 ? "over" : $setup.budgetUsage(item) >= 80 ? "warn" : ""]),
+                        style: vue.normalizeStyle({ width: `${Math.min(100, $setup.budgetUsage(item))}%` })
+                      },
+                      null,
+                      6
+                      /* CLASS, STYLE */
+                    )
+                  ]),
+                  vue.createElementVNode(
+                    "text",
+                    { class: "budget-text" },
+                    "预算 ¥" + vue.toDisplayString(item.budgetAmount) + " · 已用 " + vue.toDisplayString($setup.budgetUsage(item)) + "%",
+                    1
+                    /* TEXT */
+                  )
+                ])) : vue.createCommentVNode("v-if", true),
+                vue.createElementVNode("view", { class: "report-footer" }, [
+                  vue.createElementVNode(
+                    "text",
+                    { class: "report-count" },
+                    vue.toDisplayString(item.transactionCount) + " 笔流水",
+                    1
+                    /* TEXT */
+                  ),
+                  vue.createElementVNode("text", { class: "report-action" }, "查看 AI 分析 ›")
+                ])
+              ], 8, ["onClick"]);
+            }),
+            128
+            /* KEYED_FRAGMENT */
+          ))
+        ])),
+        vue.createVNode($setup["CustomTabBar"])
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesLedgerMonthlyReport = /* @__PURE__ */ _export_sfc(_sfc_main$2i, [["render", _sfc_render$2h], ["__scopeId", "data-v-d369a607"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/monthly-report.vue"]]);
+  const _sfc_main$2h = {
+    __name: "monthly-report-detail",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const loading = vue.ref(true);
+      const report = vue.ref(null);
+      const reportId = vue.ref(null);
+      const usagePercent = vue.computed(() => {
+        var _a2;
+        if (!((_a2 = report.value) == null ? void 0 : _a2.budgetAmount) || Number(report.value.budgetAmount) <= 0)
+          return 0;
+        return Math.round(Number(report.value.expenseTotal) / Number(report.value.budgetAmount) * 100);
+      });
+      const formattedSummary = vue.computed(() => {
+        var _a2;
+        if (!((_a2 = report.value) == null ? void 0 : _a2.summary))
+          return "";
+        return report.value.summary.replace(/\n/g, "<br>");
+      });
+      function formatTime(iso) {
+        if (!iso)
+          return "";
+        return iso.replace("T", " ").slice(0, 16);
+      }
+      async function load() {
+        loading.value = true;
+        try {
+          report.value = await appApi.getMonthlyReport(reportId.value);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          loading.value = false;
+        }
+      }
+      onLoad((options2) => {
+        reportId.value = options2.id;
+        load();
+      });
+      const __returned__ = { loading, report, reportId, usagePercent, formattedSummary, formatTime, load, ref: vue.ref, computed: vue.computed, get onLoad() {
+        return onLoad;
+      }, get appApi() {
+        return appApi;
+      }, get themeStore() {
+        return themeStore;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2g(_ctx, _cache, $props, $setup, $data, $options) {
+    var _a2;
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["page", `theme-${$setup.themeStore.id}`]),
+        key: $setup.themeStore.id,
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", { class: "filter-card" }, [
+          vue.createElementVNode(
+            "view",
+            { class: "page-title" },
+            vue.toDisplayString(((_a2 = $setup.report) == null ? void 0 : _a2.title) || "月度账单"),
+            1
+            /* TEXT */
+          )
+        ]),
+        $setup.loading ? (vue.openBlock(), vue.createElementBlock("view", {
+          key: 0,
+          class: "loading"
+        }, "加载中…")) : !$setup.report ? (vue.openBlock(), vue.createElementBlock("view", {
+          key: 1,
+          class: "empty-state"
+        }, [
+          vue.createElementVNode("text", null, "报告不存在或已删除")
+        ])) : (vue.openBlock(), vue.createElementBlock("scroll-view", {
+          key: 2,
+          "scroll-y": "",
+          class: "detail-scroll"
+        }, [
+          vue.createElementVNode("view", { class: "card summary-card" }, [
+            vue.createElementVNode("view", { class: "summary-grid" }, [
+              vue.createElementVNode("view", { class: "summary-item" }, [
+                vue.createElementVNode("text", { class: "summary-label" }, "总支出"),
+                vue.createElementVNode(
+                  "text",
+                  { class: "summary-value expense" },
+                  "¥" + vue.toDisplayString($setup.report.expenseTotal),
+                  1
+                  /* TEXT */
+                )
+              ]),
+              vue.createElementVNode("view", { class: "summary-item" }, [
+                vue.createElementVNode("text", { class: "summary-label" }, "总收入"),
+                vue.createElementVNode(
+                  "text",
+                  { class: "summary-value income" },
+                  "¥" + vue.toDisplayString($setup.report.incomeTotal),
+                  1
+                  /* TEXT */
+                )
+              ]),
+              vue.createElementVNode("view", { class: "summary-item" }, [
+                vue.createElementVNode("text", { class: "summary-label" }, "净结余"),
+                vue.createElementVNode(
+                  "text",
+                  {
+                    class: vue.normalizeClass(["summary-value", $setup.report.netAmount >= 0 ? "income" : "expense"])
+                  },
+                  "¥" + vue.toDisplayString($setup.report.netAmount),
+                  3
+                  /* TEXT, CLASS */
+                )
+              ]),
+              vue.createElementVNode("view", { class: "summary-item" }, [
+                vue.createElementVNode("text", { class: "summary-label" }, "记账笔数"),
+                vue.createElementVNode(
+                  "text",
+                  { class: "summary-value" },
+                  vue.toDisplayString($setup.report.transactionCount) + " 笔",
+                  1
+                  /* TEXT */
+                )
+              ])
+            ]),
+            $setup.report.budgetAmount ? (vue.openBlock(), vue.createElementBlock("view", {
+              key: 0,
+              class: "budget-section"
+            }, [
+              vue.createElementVNode("view", { class: "budget-track" }, [
+                vue.createElementVNode(
+                  "view",
+                  {
+                    class: vue.normalizeClass(["budget-fill", $setup.usagePercent > 100 ? "over" : $setup.usagePercent >= 80 ? "warn" : ""]),
+                    style: vue.normalizeStyle({ width: `${Math.min(100, $setup.usagePercent)}%` })
+                  },
+                  null,
+                  6
+                  /* CLASS, STYLE */
+                )
+              ]),
+              vue.createElementVNode(
+                "text",
+                { class: "budget-text" },
+                "预算 ¥" + vue.toDisplayString($setup.report.budgetAmount) + " · 已用 " + vue.toDisplayString($setup.usagePercent) + "%",
+                1
+                /* TEXT */
+              )
+            ])) : vue.createCommentVNode("v-if", true)
+          ]),
+          vue.createElementVNode("view", { class: "card ai-card" }, [
+            vue.createElementVNode("view", { class: "ai-header" }, [
+              vue.createElementVNode("text", { class: "ai-title" }, "AI 月度分析")
+            ]),
+            vue.createElementVNode("view", { class: "ai-content" }, [
+              vue.createElementVNode("rich-text", { nodes: $setup.formattedSummary }, null, 8, ["nodes"])
+            ]),
+            vue.createElementVNode(
+              "text",
+              { class: "ai-time" },
+              "生成于 " + vue.toDisplayString($setup.formatTime($setup.report.generatedAt)),
+              1
+              /* TEXT */
+            )
+          ]),
+          $setup.report.topCategory ? (vue.openBlock(), vue.createElementBlock("view", {
+            key: 0,
+            class: "card top-card"
+          }, [
+            vue.createElementVNode("text", { class: "top-title" }, "本月消费 TOP1"),
+            vue.createElementVNode(
+              "text",
+              { class: "top-name" },
+              vue.toDisplayString($setup.report.topCategory),
+              1
+              /* TEXT */
+            ),
+            vue.createElementVNode(
+              "text",
+              { class: "top-amount" },
+              "¥" + vue.toDisplayString($setup.report.topCategoryAmount),
+              1
+              /* TEXT */
+            )
+          ])) : vue.createCommentVNode("v-if", true)
+        ]))
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesLedgerMonthlyReportDetail = /* @__PURE__ */ _export_sfc(_sfc_main$2h, [["render", _sfc_render$2g], ["__scopeId", "data-v-795bb47f"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/ledger/monthly-report-detail.vue"]]);
   const block0$3 = (Comp) => {
     (Comp.$renderjs || (Comp.$renderjs = [])).push("sseBridge");
     (Comp.$renderjsModules || (Comp.$renderjsModules = {}))["sseBridge"] = "18eb3192";
   };
-  const _sfc_main$2d = {
+  const _sfc_main$2g = {
     props: {
       request: { type: String, default: "" }
     },
@@ -8628,7 +10889,7 @@ if (uni.restoreGlobal) {
       }
     }
   };
-  function _sfc_render$2c(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2f(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock("view", {
       class: "sse-bridge",
       request: vue.wp($props.request),
@@ -8636,10 +10897,10 @@ if (uni.restoreGlobal) {
     }, null, 8, ["request", "change:request"]);
   }
   if (typeof block0$3 === "function")
-    block0$3(_sfc_main$2d);
-  const SseBridge = /* @__PURE__ */ _export_sfc(_sfc_main$2d, [["render", _sfc_render$2c], ["__scopeId", "data-v-f13260f0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/sse-bridge/index.vue"]]);
+    block0$3(_sfc_main$2g);
+  const SseBridge = /* @__PURE__ */ _export_sfc(_sfc_main$2g, [["render", _sfc_render$2f], ["__scopeId", "data-v-f13260f0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/sse-bridge/index.vue"]]);
   const SESSION_KEY = "mechi_chat_session_id";
-  const _sfc_main$2c = {
+  const _sfc_main$2f = {
     __name: "index",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -8672,10 +10933,9 @@ if (uni.restoreGlobal) {
       });
       const { windowWidth: windowWidth2, windowHeight, safeAreaInsets } = uni.getSystemInfoSync();
       const fallbackTabBarPx = Math.round(140 * windowWidth2 / 750) + ((safeAreaInsets == null ? void 0 : safeAreaInsets.bottom) || 0);
-      const composerPx = Math.ceil(119 * windowWidth2 / 750);
       const appChatStyle = vue.computed(() => {
         if (inputFocused.value && keyboardHeight.value > 0) {
-          return { height: `${Math.max(windowHeight - keyboardHeight.value, 0)}px`, paddingBottom: `${composerPx}px` };
+          return { height: `${Math.max(windowHeight - keyboardHeight.value, 0)}px` };
         }
         const tabBarPx = themeStore.appTabBar.heightPx || fallbackTabBarPx;
         return { height: `${Math.max(windowHeight - tabBarPx + 4, 0)}px` };
@@ -8788,6 +11048,29 @@ if (uni.restoreGlobal) {
         conversationListVisible.value = false;
         await loadHistory();
       }
+      function removeConversation(conversation) {
+        uni.showModal({
+          title: "删除对话",
+          content: `删除“${conversation.title}”后聊天记录无法恢复，确定删除吗？`,
+          confirmColor: "#ef4444",
+          success: async ({ confirm }) => {
+            if (!confirm)
+              return;
+            try {
+              await appApi.deleteChatConversation(conversation.sessionId);
+              conversations.value = conversations.value.filter((item) => item.sessionId !== conversation.sessionId);
+              if (conversation.sessionId === sessionId.value) {
+                sessionId.value = createSessionId();
+                uni.setStorageSync(SESSION_KEY, sessionId.value);
+                messages2.value = [];
+              }
+              uni.showToast({ title: "已删除", icon: "success" });
+            } catch (error2) {
+              showRequestError(error2);
+            }
+          }
+        });
+      }
       async function send() {
         const message = input.value.trim();
         if (!message || sending.value)
@@ -8882,7 +11165,7 @@ if (uni.restoreGlobal) {
         return keyboardHandler;
       }, set keyboardHandler(v2) {
         keyboardHandler = v2;
-      }, userAvatar, mascots, userInitial, activeConversationTitle, windowWidth: windowWidth2, windowHeight, safeAreaInsets, fallbackTabBarPx, composerPx, appChatStyle, onMessagesScroll, measureMessagesViewport, followStream, onInputFocus, onInputBlur, dismissKeyboard, isUserMessage, createSessionId, ensureSession: ensureSession2, loadConversations, loadHistory, openConversationList, closeConversationList, newConversation, selectConversation, send, formatConversationTime, scrollBottom, sseRequestJson, get sseSequence() {
+      }, userAvatar, mascots, userInitial, activeConversationTitle, windowWidth: windowWidth2, windowHeight, safeAreaInsets, fallbackTabBarPx, appChatStyle, onMessagesScroll, measureMessagesViewport, followStream, onInputFocus, onInputBlur, dismissKeyboard, isUserMessage, createSessionId, ensureSession: ensureSession2, loadConversations, loadHistory, openConversationList, closeConversationList, newConversation, selectConversation, removeConversation, send, formatConversationTime, scrollBottom, sseRequestJson, get sseSequence() {
         return sseSequence;
       }, set sseSequence(v2) {
         sseSequence = v2;
@@ -8913,7 +11196,8 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2b(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2e(_ctx, _cache, $props, $setup, $data, $options) {
+    const _component_u_icon = resolveEasycom(vue.resolveDynamicComponent("u-icon"), __easycom_0$f);
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
@@ -8933,19 +11217,26 @@ if (uni.restoreGlobal) {
               /* TEXT */
             )
           ]),
-          vue.createElementVNode("view", { style: { "display": "flex", "align-items": "center", "gap": "12rpx" } }, [
+          vue.createElementVNode("view", { class: "header-actions" }, [
             vue.createElementVNode("button", {
-              class: "new-conversation",
+              class: "icon-trigger",
               disabled: $setup.sending,
+              "aria-label": "新对话",
               onClick: $setup.newConversation
-            }, "新对话", 8, ["disabled"]),
+            }, [
+              vue.createElementVNode("view", { class: "chat-plus-icon" })
+            ], 8, ["disabled"]),
             vue.createElementVNode("button", {
-              class: "new-conversation history-trigger",
+              class: "icon-trigger",
               disabled: $setup.sending,
               "aria-label": "历史对话",
               onClick: $setup.openConversationList
             }, [
-              vue.createElementVNode("view", { class: "clock-icon" })
+              vue.createElementVNode("view", { class: "history-lines" }, [
+                vue.createElementVNode("view"),
+                vue.createElementVNode("view"),
+                vue.createElementVNode("view")
+              ])
             ], 8, ["disabled"])
           ])
         ]),
@@ -9088,7 +11379,7 @@ if (uni.restoreGlobal) {
           "view",
           {
             class: vue.normalizeClass(["composer", { floating: $setup.inputFocused && $setup.keyboardHeight > 0 }]),
-            style: vue.normalizeStyle({ bottom: $setup.keyboardHeight && $setup.inputFocused ? $setup.keyboardHeight + "px" : void 0 })
+            style: vue.normalizeStyle({ bottom: $setup.keyboardHeight && $setup.inputFocused ? $setup.keyboardHeight + 8 + "px" : void 0 })
           },
           [
             vue.createElementVNode("view", { class: "composer-field" }, [
@@ -9138,10 +11429,17 @@ if (uni.restoreGlobal) {
           }, [
             vue.createElementVNode("view", { class: "conversation-panel-header" }, [
               vue.createElementVNode("text", { class: "conversation-panel-title" }, "历史对话"),
-              vue.createElementVNode("text", {
+              vue.createElementVNode("view", {
                 class: "conversation-close",
+                role: "button",
+                "aria-label": "关闭历史对话",
                 onClick: $setup.closeConversationList
-              }, "关闭")
+              }, [
+                vue.createVNode(_component_u_icon, {
+                  name: "close",
+                  size: "14"
+                })
+              ])
             ]),
             vue.createElementVNode("button", {
               class: "conversation-create",
@@ -9190,7 +11488,18 @@ if (uni.restoreGlobal) {
                     conversation.sessionId === $setup.sessionId ? (vue.openBlock(), vue.createElementBlock("text", {
                       key: 0,
                       class: "conversation-active-mark"
-                    }, "当前")) : vue.createCommentVNode("v-if", true)
+                    }, "当前")) : vue.createCommentVNode("v-if", true),
+                    vue.createElementVNode("view", {
+                      class: "conversation-delete",
+                      role: "button",
+                      "aria-label": `删除对话 ${conversation.title}`,
+                      onClick: vue.withModifiers(($event) => $setup.removeConversation(conversation), ["stop"])
+                    }, [
+                      vue.createVNode(_component_u_icon, {
+                        name: "trash",
+                        size: "14"
+                      })
+                    ], 8, ["aria-label", "onClick"])
                   ], 10, ["onClick"]);
                 }),
                 128
@@ -9211,9 +11520,9 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesChatIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2c, [["render", _sfc_render$2b], ["__scopeId", "data-v-da04a0a0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/chat/index.vue"]]);
+  const PagesChatIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2f, [["render", _sfc_render$2e], ["__scopeId", "data-v-da04a0a0"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/chat/index.vue"]]);
   const CROP_WINDOW_RATIO = 0.76;
-  const _sfc_main$2b = {
+  const _sfc_main$2e = {
     __name: "index",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -9270,6 +11579,9 @@ if (uni.restoreGlobal) {
       function goProfileInfo() {
         uni.navigateTo({ url: "/pages/profile/info" });
       }
+      function goAccountSecurity() {
+        uni.navigateTo({ url: "/pages/profile/account-security" });
+      }
       function openAvatarDialog() {
         previewFailed.value = false;
         avatarDialogVisible.value = true;
@@ -9280,8 +11592,8 @@ if (uni.restoreGlobal) {
       function goCategories() {
         uni.navigateTo({ url: "/pages/ledger/categories" });
       }
-      function goImportExport() {
-        uni.navigateTo({ url: "/pages/profile/import-export" });
+      function goMonthlyReport() {
+        uni.navigateTo({ url: "/pages/ledger/monthly-report" });
       }
       function chooseImage() {
         return new Promise((resolve, reject) => uni.chooseImage({ count: 1, sizeType: ["compressed"], sourceType: ["album", "camera"], success: ({ tempFilePaths }) => resolve(tempFilePaths[0]), fail: reject }));
@@ -9384,20 +11696,7 @@ if (uni.restoreGlobal) {
           saving.value = false;
         }
       }
-      function logout() {
-        uni.showModal({ title: "退出登录", content: "确定退出当前账号吗？", success: async ({ confirm }) => {
-          if (!confirm)
-            return;
-          try {
-            await appApi.logout();
-          } catch {
-          } finally {
-            authStore.clear();
-            uni.reLaunch({ url: "/pages/auth/login" });
-          }
-        } });
-      }
-      const __returned__ = { avatar, savedAvatar, uploading, saving, previewFailed, avatarDialogVisible, cropping, cropSource, cropSize, sourceWidth, sourceHeight, baseScale, zoom, offsetX, offsetY, dragStart, activityStats, CROP_WINDOW_RATIO, initial, hasChanges, profileHeadStyle, imageWidth, imageHeight, imageLeft, imageTop, cropWindowStyle, cropImageStyle, load, goThemeSettings, goProfileInfo, openAvatarDialog, closeAvatarDialog, goCategories, goImportExport, chooseImage, getImageInfo, startAvatarChange, constrainOffset, startDrag, moveDrag, changeZoom, canvasToTempFile, confirmCrop, cancelCrop, save, logout, computed: vue.computed, ref: vue.ref, get onShow() {
+      const __returned__ = { avatar, savedAvatar, uploading, saving, previewFailed, avatarDialogVisible, cropping, cropSource, cropSize, sourceWidth, sourceHeight, baseScale, zoom, offsetX, offsetY, dragStart, activityStats, CROP_WINDOW_RATIO, initial, hasChanges, profileHeadStyle, imageWidth, imageHeight, imageLeft, imageTop, cropWindowStyle, cropImageStyle, load, goThemeSettings, goProfileInfo, goAccountSecurity, openAvatarDialog, closeAvatarDialog, goCategories, goMonthlyReport, chooseImage, getImageInfo, startAvatarChange, constrainOffset, startDrag, moveDrag, changeZoom, canvasToTempFile, confirmCrop, cancelCrop, save, computed: vue.computed, ref: vue.ref, get onShow() {
         return onShow;
       }, get appApi() {
         return appApi;
@@ -9412,7 +11711,7 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$2a(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2d(_ctx, _cache, $props, $setup, $data, $options) {
     var _a2, _b;
     return vue.openBlock(), vue.createElementBlock(
       "view",
@@ -9424,7 +11723,7 @@ if (uni.restoreGlobal) {
         vue.createElementVNode(
           "view",
           {
-            class: "profile-head",
+            class: "profile-head hero",
             style: vue.normalizeStyle($setup.profileHeadStyle)
           },
           [
@@ -9506,7 +11805,7 @@ if (uni.restoreGlobal) {
           ])
         ]),
         vue.createElementVNode("view", {
-          class: "card category-entry",
+          class: "card category-entry press",
           onClick: $setup.goProfileInfo
         }, [
           vue.createElementVNode("view", null, [
@@ -9516,7 +11815,17 @@ if (uni.restoreGlobal) {
           vue.createElementVNode("text", { class: "entry-arrow" }, "›")
         ]),
         vue.createElementVNode("view", {
-          class: "card category-entry",
+          class: "card category-entry press",
+          onClick: $setup.goAccountSecurity
+        }, [
+          vue.createElementVNode("view", null, [
+            vue.createElementVNode("text", { class: "entry-title" }, "账号安全"),
+            vue.createElementVNode("text", { class: "entry-subtitle" }, "修改密码、绑定邮箱")
+          ]),
+          vue.createElementVNode("text", { class: "entry-arrow" }, "›")
+        ]),
+        vue.createElementVNode("view", {
+          class: "card category-entry press",
           onClick: $setup.goCategories
         }, [
           vue.createElementVNode("view", null, [
@@ -9526,17 +11835,17 @@ if (uni.restoreGlobal) {
           vue.createElementVNode("text", { class: "entry-arrow" }, "›")
         ]),
         vue.createElementVNode("view", {
-          class: "card category-entry",
-          onClick: $setup.goImportExport
+          class: "card category-entry press",
+          onClick: $setup.goMonthlyReport
         }, [
           vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "entry-title" }, "导入导出"),
-            vue.createElementVNode("text", { class: "entry-subtitle" }, "Excel 批量备份与导入记账流水")
+            vue.createElementVNode("text", { class: "entry-title" }, "月度账单"),
+            vue.createElementVNode("text", { class: "entry-subtitle" }, "查看 AI 生成的月度消费报告")
           ]),
           vue.createElementVNode("text", { class: "entry-arrow" }, "›")
         ]),
         vue.createElementVNode("view", {
-          class: "card category-entry theme-entry",
+          class: "card category-entry theme-entry press",
           onClick: $setup.goThemeSettings
         }, [
           vue.createElementVNode("view", null, [
@@ -9554,10 +11863,6 @@ if (uni.restoreGlobal) {
             vue.createElementVNode("text", { class: "entry-arrow" }, "›")
           ])
         ]),
-        vue.createElementVNode("button", {
-          class: "logout",
-          onClick: $setup.logout
-        }, "退出登录"),
         $setup.avatarDialogVisible ? (vue.openBlock(), vue.createElementBlock("view", {
           key: 0,
           class: "avatar-mask",
@@ -9676,8 +11981,8 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesProfileIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2b, [["render", _sfc_render$2a], ["__scopeId", "data-v-f97f9319"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/index.vue"]]);
-  const _sfc_main$2a = {
+  const PagesProfileIndex = /* @__PURE__ */ _export_sfc(_sfc_main$2e, [["render", _sfc_render$2d], ["__scopeId", "data-v-f97f9319"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/index.vue"]]);
+  const _sfc_main$2d = {
     __name: "theme-settings",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -9696,7 +12001,7 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$29(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2c(_ctx, _cache, $props, $setup, $data, $options) {
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
@@ -9871,8 +12176,8 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesProfileThemeSettings = /* @__PURE__ */ _export_sfc(_sfc_main$2a, [["render", _sfc_render$29], ["__scopeId", "data-v-3fed1323"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/theme-settings.vue"]]);
-  const _sfc_main$29 = {
+  const PagesProfileThemeSettings = /* @__PURE__ */ _export_sfc(_sfc_main$2d, [["render", _sfc_render$2c], ["__scopeId", "data-v-3fed1323"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/theme-settings.vue"]]);
+  const _sfc_main$2c = {
     __name: "info",
     setup(__props, { expose: __expose }) {
       __expose();
@@ -9967,7 +12272,7 @@ if (uni.restoreGlobal) {
       return __returned__;
     }
   };
-  function _sfc_render$28(_ctx, _cache, $props, $setup, $data, $options) {
+  function _sfc_render$2b(_ctx, _cache, $props, $setup, $data, $options) {
     var _a2;
     return vue.openBlock(), vue.createElementBlock(
       "view",
@@ -10076,38 +12381,555 @@ if (uni.restoreGlobal) {
       /* CLASS, STYLE */
     );
   }
-  const PagesProfileInfo = /* @__PURE__ */ _export_sfc(_sfc_main$29, [["render", _sfc_render$28], ["__scopeId", "data-v-74ef736d"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/info.vue"]]);
-  const _sfc_main$28 = {
-    __name: "import-export",
+  const PagesProfileInfo = /* @__PURE__ */ _export_sfc(_sfc_main$2c, [["render", _sfc_render$2b], ["__scopeId", "data-v-74ef736d"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/info.vue"]]);
+  const _sfc_main$2b = {
+    __name: "change-password",
     setup(__props, { expose: __expose }) {
       __expose();
-      const exporting = vue.ref(false);
-      const importing = vue.ref(false);
-      const importResult = vue.ref(null);
-      function chooseExcelFile() {
-        return Promise.reject(new Error("App 端暂不支持选择文件，请使用 H5 网页版导入"));
-      }
-      async function handleExport() {
-        if (exporting.value)
-          return;
-        exporting.value = true;
+      const boundEmail = vue.ref("");
+      const form = vue.reactive({ oldPassword: "", emailCode: "", newPassword: "" });
+      const confirmPassword = vue.ref("");
+      const saving = vue.ref(false);
+      const sendingCode = vue.ref(false);
+      const countdown = vue.ref(0);
+      let countdownTimer = null;
+      const codeButtonText = vue.computed(() => countdown.value > 0 ? `${countdown.value}s 后重发` : "获取验证码");
+      onShow(load);
+      vue.onUnmounted(stopCountdown);
+      async function load() {
         try {
-          await appApi.exportTransactions();
-          uni.showToast({ title: "导出成功", icon: "success" });
+          const profile = await appApi.getMe();
+          boundEmail.value = profile.email || "";
+        } catch (error2) {
+          showRequestError(error2);
+        }
+      }
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function startCountdown(seconds) {
+        countdown.value = seconds;
+        countdownTimer = setInterval(() => {
+          countdown.value -= 1;
+          if (countdown.value <= 0)
+            stopCountdown();
+        }, 1e3);
+      }
+      async function sendCode() {
+        sendingCode.value = true;
+        try {
+          await appApi.sendChangePasswordCode();
+          uni.showToast({ title: "验证码已发送，请查收邮件", icon: "none" });
+          startCountdown(60);
         } catch (error2) {
           showRequestError(error2);
         } finally {
-          exporting.value = false;
+          sendingCode.value = false;
         }
       }
-      async function handleImport() {
-        if (importing.value)
-          return;
-        uni.showModal({ title: "暂不支持导入", content: "App 端暂不支持选择文件导入，请使用 H5 网页版操作", showCancel: false });
-        return;
+      async function submit() {
+        if (!form.oldPassword)
+          return uni.showToast({ title: "请输入旧密码", icon: "none" });
+        if (boundEmail.value && !/^\d{6}$/.test(form.emailCode))
+          return uni.showToast({ title: "请输入 6 位邮箱验证码", icon: "none" });
+        if (form.newPassword.length < 8)
+          return uni.showToast({ title: "新密码至少 8 位", icon: "none" });
+        if (form.newPassword !== confirmPassword.value)
+          return uni.showToast({ title: "两次输入的新密码不一致", icon: "none" });
+        if (form.newPassword === form.oldPassword)
+          return uni.showToast({ title: "新密码不能与旧密码相同", icon: "none" });
+        saving.value = true;
+        try {
+          await appApi.changePassword({
+            oldPassword: form.oldPassword,
+            newPassword: form.newPassword,
+            emailCode: boundEmail.value ? form.emailCode : void 0
+          });
+          uni.showToast({ title: "密码已修改，请重新登录", icon: "success" });
+          setTimeout(() => redirectToLogin(), 600);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          saving.value = false;
+        }
       }
-      const __returned__ = { exporting, importing, importResult, chooseExcelFile, handleExport, handleImport, ref: vue.ref, get appApi() {
+      const __returned__ = { boundEmail, form, confirmPassword, saving, sendingCode, countdown, get countdownTimer() {
+        return countdownTimer;
+      }, set countdownTimer(v2) {
+        countdownTimer = v2;
+      }, codeButtonText, load, stopCountdown, startCountdown, sendCode, submit, computed: vue.computed, onUnmounted: vue.onUnmounted, reactive: vue.reactive, ref: vue.ref, get onShow() {
+        return onShow;
+      }, get appApi() {
         return appApi;
+      }, get themeStore() {
+        return themeStore;
+      }, get redirectToLogin() {
+        return redirectToLogin;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$2a(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["change-password-page", `theme-${$setup.themeStore.id}`]),
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", { class: "card form-card" }, [
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "旧密码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.form.oldPassword = $event),
+                class: "form-input",
+                password: "",
+                maxlength: 72,
+                placeholder: "请输入当前密码",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.form.oldPassword]
+            ])
+          ]),
+          $setup.boundEmail ? (vue.openBlock(), vue.createElementBlock("view", {
+            key: 0,
+            class: "form-item email-item"
+          }, [
+            vue.createElementVNode("view", { class: "email-main" }, [
+              vue.createElementVNode("text", { class: "form-label" }, "当前邮箱"),
+              vue.createElementVNode(
+                "text",
+                { class: "form-value" },
+                vue.toDisplayString($setup.boundEmail),
+                1
+                /* TEXT */
+              )
+            ]),
+            vue.createElementVNode("button", {
+              class: "send-button",
+              disabled: $setup.countdown > 0 || $setup.sendingCode,
+              onClick: $setup.sendCode
+            }, vue.toDisplayString($setup.codeButtonText), 9, ["disabled"])
+          ])) : vue.createCommentVNode("v-if", true),
+          $setup.boundEmail ? (vue.openBlock(), vue.createElementBlock("view", {
+            key: 1,
+            class: "form-item"
+          }, [
+            vue.createElementVNode("text", { class: "form-label" }, "邮箱验证码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.form.emailCode = $event),
+                class: "form-input",
+                type: "number",
+                maxlength: 6,
+                placeholder: "6 位验证码",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.form.emailCode]
+            ])
+          ])) : vue.createCommentVNode("v-if", true),
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "新密码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[2] || (_cache[2] = ($event) => $setup.form.newPassword = $event),
+                class: "form-input",
+                password: "",
+                maxlength: 72,
+                placeholder: "至少 8 位",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.form.newPassword]
+            ])
+          ]),
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "确认新密码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[3] || (_cache[3] = ($event) => $setup.confirmPassword = $event),
+                class: "form-input",
+                password: "",
+                maxlength: 72,
+                placeholder: "再次输入新密码",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.confirmPassword]
+            ])
+          ])
+        ]),
+        vue.createElementVNode("button", {
+          class: "primary-button save",
+          loading: $setup.saving,
+          onClick: $setup.submit
+        }, "确认修改", 8, ["loading"]),
+        vue.createElementVNode(
+          "text",
+          { class: "form-tip" },
+          vue.toDisplayString($setup.boundEmail ? "修改需要通过旧密码与绑定邮箱验证码双重校验，成功后所有设备重新登录。" : "绑定邮箱后，修改密码还需邮箱验证码校验。"),
+          1
+          /* TEXT */
+        )
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesProfileChangePassword = /* @__PURE__ */ _export_sfc(_sfc_main$2b, [["render", _sfc_render$2a], ["__scopeId", "data-v-667d2844"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/change-password.vue"]]);
+  const _sfc_main$2a = {
+    __name: "account-security",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const currentEmail = vue.ref("");
+      const boundEmailSubtitle = vue.computed(() => currentEmail.value ? `当前绑定：${currentEmail.value}` : "未绑定，绑定后可用于登录和找回密码");
+      onShow(load);
+      async function load() {
+        try {
+          const profile = await appApi.getMe();
+          authStore.setProfile(profile);
+          currentEmail.value = profile.email || "";
+        } catch (error2) {
+          showRequestError(error2);
+        }
+      }
+      function goChangePassword() {
+        uni.navigateTo({ url: "/pages/profile/change-password" });
+      }
+      function goBindEmail() {
+        uni.navigateTo({ url: currentEmail.value ? "/pages/profile/verify-old-email" : "/pages/profile/bind-email" });
+      }
+      function logout() {
+        uni.showModal({ title: "退出登录", content: "确定退出当前账号吗？", success: async ({ confirm }) => {
+          if (!confirm)
+            return;
+          try {
+            await appApi.logout();
+          } catch {
+          } finally {
+            authStore.clear();
+            uni.reLaunch({ url: "/pages/auth/login" });
+          }
+        } });
+      }
+      const __returned__ = { currentEmail, boundEmailSubtitle, load, goChangePassword, goBindEmail, logout, computed: vue.computed, ref: vue.ref, get onShow() {
+        return onShow;
+      }, get appApi() {
+        return appApi;
+      }, get authStore() {
+        return authStore;
+      }, get themeStore() {
+        return themeStore;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$29(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["security-page", `theme-${$setup.themeStore.id}`]),
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", {
+          class: "card category-entry",
+          onClick: $setup.goChangePassword
+        }, [
+          vue.createElementVNode("view", null, [
+            vue.createElementVNode("text", { class: "entry-title" }, "修改密码"),
+            vue.createElementVNode("text", { class: "entry-subtitle" }, "修改后所有设备需重新登录")
+          ]),
+          vue.createElementVNode("text", { class: "entry-arrow" }, "›")
+        ]),
+        vue.createElementVNode("view", {
+          class: "card category-entry",
+          onClick: $setup.goBindEmail
+        }, [
+          vue.createElementVNode("view", null, [
+            vue.createElementVNode("text", { class: "entry-title" }, "绑定邮箱"),
+            vue.createElementVNode(
+              "text",
+              { class: "entry-subtitle" },
+              vue.toDisplayString($setup.boundEmailSubtitle),
+              1
+              /* TEXT */
+            )
+          ]),
+          vue.createElementVNode("text", { class: "entry-arrow" }, "›")
+        ]),
+        vue.createElementVNode("button", {
+          class: "logout",
+          onClick: $setup.logout
+        }, "退出登录")
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesProfileAccountSecurity = /* @__PURE__ */ _export_sfc(_sfc_main$2a, [["render", _sfc_render$29], ["__scopeId", "data-v-fcdc5eae"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/account-security.vue"]]);
+  const _sfc_main$29 = {
+    __name: "verify-old-email",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const currentEmail = vue.ref("");
+      const code2 = vue.ref("");
+      const sendingCode = vue.ref(false);
+      const verifying = vue.ref(false);
+      const countdown = vue.ref(0);
+      let countdownTimer = null;
+      const codeButtonText = vue.computed(() => countdown.value > 0 ? `${countdown.value}s 后重发` : "获取验证码");
+      onShow(load);
+      vue.onUnmounted(stopCountdown);
+      async function load() {
+        try {
+          const profile = await appApi.getMe();
+          authStore.setProfile(profile);
+          currentEmail.value = profile.email || "";
+          if (!currentEmail.value) {
+            uni.redirectTo({ url: "/pages/profile/bind-email" });
+          }
+        } catch (error2) {
+          showRequestError(error2);
+        }
+      }
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function startCountdown(seconds) {
+        countdown.value = seconds;
+        countdownTimer = setInterval(() => {
+          countdown.value -= 1;
+          if (countdown.value <= 0)
+            stopCountdown();
+        }, 1e3);
+      }
+      async function sendCode() {
+        sendingCode.value = true;
+        try {
+          await appApi.sendOldEmailCode();
+          uni.showToast({ title: "验证码已发送至原邮箱", icon: "none" });
+          startCountdown(60);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          sendingCode.value = false;
+        }
+      }
+      async function submit() {
+        if (!/^\d{6}$/.test(code2.value))
+          return uni.showToast({ title: "请输入 6 位邮箱验证码", icon: "none" });
+        verifying.value = true;
+        try {
+          const result = await appApi.verifyOldEmail({ code: code2.value });
+          uni.navigateTo({ url: `/pages/profile/bind-email?ticket=${result.ticket}` });
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          verifying.value = false;
+        }
+      }
+      const __returned__ = { currentEmail, code: code2, sendingCode, verifying, countdown, get countdownTimer() {
+        return countdownTimer;
+      }, set countdownTimer(v2) {
+        countdownTimer = v2;
+      }, codeButtonText, load, stopCountdown, startCountdown, sendCode, submit, computed: vue.computed, onUnmounted: vue.onUnmounted, ref: vue.ref, get onShow() {
+        return onShow;
+      }, get appApi() {
+        return appApi;
+      }, get authStore() {
+        return authStore;
+      }, get themeStore() {
+        return themeStore;
+      }, get showRequestError() {
+        return showRequestError;
+      } };
+      Object.defineProperty(__returned__, "__isScriptSetup", { enumerable: false, value: true });
+      return __returned__;
+    }
+  };
+  function _sfc_render$28(_ctx, _cache, $props, $setup, $data, $options) {
+    return vue.openBlock(), vue.createElementBlock(
+      "view",
+      {
+        class: vue.normalizeClass(["verify-old-email-page", `theme-${$setup.themeStore.id}`]),
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
+      },
+      [
+        vue.createElementVNode("view", { class: "card" }, [
+          vue.createElementVNode("view", { class: "email-head" }, [
+            vue.createElementVNode("text", { class: "email-title" }, "第 1 步 · 验证原邮箱"),
+            vue.createElementVNode(
+              "text",
+              { class: "email-current" },
+              vue.toDisplayString($setup.currentEmail),
+              1
+              /* TEXT */
+            )
+          ]),
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "验证码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.code = $event),
+                class: "form-input",
+                type: "number",
+                maxlength: 6,
+                placeholder: "6 位邮箱验证码",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.code]
+            ]),
+            vue.createElementVNode("button", {
+              class: "send-button",
+              disabled: $setup.countdown > 0 || $setup.sendingCode,
+              onClick: $setup.sendCode
+            }, vue.toDisplayString($setup.codeButtonText), 9, ["disabled"])
+          ]),
+          vue.createElementVNode("button", {
+            class: "primary-button confirm",
+            loading: $setup.verifying,
+            onClick: $setup.submit
+          }, "下一步", 8, ["loading"]),
+          vue.createElementVNode("text", { class: "form-tip" }, "为保护账号安全，换绑前需要先验证当前绑定的邮箱。")
+        ])
+      ],
+      6
+      /* CLASS, STYLE */
+    );
+  }
+  const PagesProfileVerifyOldEmail = /* @__PURE__ */ _export_sfc(_sfc_main$29, [["render", _sfc_render$28], ["__scopeId", "data-v-7acd21f1"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/verify-old-email.vue"]]);
+  const _sfc_main$28 = {
+    __name: "bind-email",
+    setup(__props, { expose: __expose }) {
+      __expose();
+      const currentEmail = vue.ref("");
+      const ticket = vue.ref("");
+      const email2 = vue.ref("");
+      const code2 = vue.ref("");
+      const sendingCode = vue.ref(false);
+      const saving = vue.ref(false);
+      const countdown = vue.ref(0);
+      const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      let countdownTimer = null;
+      const rebind = vue.computed(() => Boolean(currentEmail.value));
+      const codeButtonText = vue.computed(() => countdown.value > 0 ? `${countdown.value}s 后重发` : "获取验证码");
+      onLoad((options2) => {
+        ticket.value = (options2 == null ? void 0 : options2.ticket) || "";
+      });
+      onShow(load);
+      vue.onUnmounted(stopCountdown);
+      async function load() {
+        try {
+          const profile = await appApi.getMe();
+          authStore.setProfile(profile);
+          currentEmail.value = profile.email || "";
+          if (currentEmail.value && !ticket.value) {
+            uni.redirectTo({ url: "/pages/profile/verify-old-email" });
+          }
+        } catch (error2) {
+          showRequestError(error2);
+        }
+      }
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function startCountdown(seconds) {
+        countdown.value = seconds;
+        countdownTimer = setInterval(() => {
+          countdown.value -= 1;
+          if (countdown.value <= 0)
+            stopCountdown();
+        }, 1e3);
+      }
+      async function sendCode() {
+        if (!EMAIL_PATTERN.test(email2.value))
+          return uni.showToast({ title: "请输入正确的新邮箱地址", icon: "none" });
+        sendingCode.value = true;
+        try {
+          await appApi.sendBindEmailCode({ email: email2.value });
+          uni.showToast({ title: "验证码已发送，请查收邮件", icon: "none" });
+          startCountdown(60);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          sendingCode.value = false;
+        }
+      }
+      async function submit() {
+        if (!EMAIL_PATTERN.test(email2.value))
+          return uni.showToast({ title: "请输入正确的新邮箱地址", icon: "none" });
+        if (!/^\d{6}$/.test(code2.value))
+          return uni.showToast({ title: "请输入 6 位邮箱验证码", icon: "none" });
+        saving.value = true;
+        try {
+          await appApi.bindEmail({
+            email: email2.value,
+            code: code2.value,
+            rebindTicket: rebind.value ? ticket.value : void 0
+          });
+          const profile = authStore.profile;
+          if (profile)
+            authStore.setProfile({ ...profile, email: email2.value });
+          uni.showToast({ title: rebind.value ? "邮箱已换绑" : "邮箱已绑定", icon: "success" });
+          setTimeout(() => uni.navigateBack({ delta: rebind.value ? 2 : 1 }), 600);
+        } catch (error2) {
+          showRequestError(error2);
+        } finally {
+          saving.value = false;
+        }
+      }
+      const __returned__ = { currentEmail, ticket, email: email2, code: code2, sendingCode, saving, countdown, EMAIL_PATTERN, get countdownTimer() {
+        return countdownTimer;
+      }, set countdownTimer(v2) {
+        countdownTimer = v2;
+      }, rebind, codeButtonText, load, stopCountdown, startCountdown, sendCode, submit, computed: vue.computed, onUnmounted: vue.onUnmounted, ref: vue.ref, get onLoad() {
+        return onLoad;
+      }, get onShow() {
+        return onShow;
+      }, get appApi() {
+        return appApi;
+      }, get authStore() {
+        return authStore;
       }, get themeStore() {
         return themeStore;
       }, get showRequestError() {
@@ -10121,124 +12943,108 @@ if (uni.restoreGlobal) {
     return vue.openBlock(), vue.createElementBlock(
       "view",
       {
-        class: vue.normalizeClass(["transfer-page", `theme-${$setup.themeStore.id}`]),
-        style: vue.normalizeStyle($setup.themeStore.cssVariables)
+        class: vue.normalizeClass(["bind-email-page", `theme-${$setup.themeStore.id}`]),
+        style: vue.normalizeStyle($setup.themeStore.pageStyle)
       },
       [
-        vue.createElementVNode("view", { class: "transfer-intro" }, [
-          vue.createElementVNode("text", { class: "intro-title" }, "导入导出"),
-          vue.createElementVNode("text", { class: "intro-description" }, "把记账流水导出为 Excel 备份，也可以从 Excel 文件批量导入流水。")
-        ]),
-        vue.createElementVNode("view", {
-          class: "card action-card",
-          onClick: $setup.handleExport
-        }, [
-          vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "action-title" }, "导出 Excel"),
-            vue.createElementVNode("text", { class: "action-subtitle" }, "下载全部流水的 Excel 文件")
+        vue.createElementVNode("view", { class: "card" }, [
+          vue.createElementVNode("view", { class: "email-head" }, [
+            vue.createElementVNode(
+              "text",
+              { class: "email-title" },
+              vue.toDisplayString($setup.rebind ? "第 2 步 · 绑定新邮箱" : "绑定邮箱"),
+              1
+              /* TEXT */
+            ),
+            vue.createElementVNode(
+              "text",
+              { class: "email-current" },
+              "当前：" + vue.toDisplayString($setup.currentEmail || "未绑定"),
+              1
+              /* TEXT */
+            )
           ]),
-          vue.createElementVNode(
-            "text",
-            { class: "action-arrow" },
-            vue.toDisplayString($setup.exporting ? "导出中…" : "›"),
-            1
-            /* TEXT */
-          )
-        ]),
-        vue.createElementVNode("view", {
-          class: "card action-card",
-          onClick: $setup.handleImport
-        }, [
-          vue.createElementVNode("view", null, [
-            vue.createElementVNode("text", { class: "action-title" }, "导入 Excel"),
-            vue.createElementVNode("text", { class: "action-subtitle" }, "从 Excel 文件批量导入流水")
-          ]),
-          vue.createElementVNode(
-            "text",
-            { class: "action-arrow" },
-            vue.toDisplayString($setup.importing ? "导入中…" : "›"),
-            1
-            /* TEXT */
-          )
-        ]),
-        vue.createElementVNode("view", { class: "card tips-card" }, [
-          vue.createElementVNode("text", { class: "tips-title" }, "导入模板说明"),
-          vue.createElementVNode("text", { class: "tips-line" }, "1. 表头依次为：日期、类型、分类、金额、备注。"),
-          vue.createElementVNode("text", { class: "tips-line" }, "2. 日期格式 yyyy-MM-dd；类型填 收入 或 支出；金额大于 0 且最多两位小数。"),
-          vue.createElementVNode("text", { class: "tips-line" }, "3. 分类需要已存在，优先匹配自定义分类，其次匹配系统分类。"),
-          vue.createElementVNode("text", { class: "tips-line" }, "4. 单次最多导入 2000 行，备注最多 255 字，失败的行会逐条提示。")
-        ]),
-        $setup.importResult ? (vue.openBlock(), vue.createElementBlock("view", {
-          key: 0,
-          class: "card result-card"
-        }, [
-          vue.createElementVNode("text", { class: "result-title" }, "导入结果"),
-          vue.createElementVNode("view", { class: "result-stats" }, [
-            vue.createElementVNode("view", { class: "result-stat" }, [
-              vue.createElementVNode(
-                "text",
-                { class: "result-value" },
-                vue.toDisplayString($setup.importResult.importedCount),
-                1
-                /* TEXT */
-              ),
-              vue.createElementVNode("text", { class: "result-label" }, "成功")
-            ]),
-            vue.createElementVNode("view", { class: "result-stat" }, [
-              vue.createElementVNode(
-                "text",
-                {
-                  class: vue.normalizeClass(["result-value", { failed: $setup.importResult.failedCount > 0 }])
-                },
-                vue.toDisplayString($setup.importResult.failedCount),
-                3
-                /* TEXT, CLASS */
-              ),
-              vue.createElementVNode("text", { class: "result-label" }, "失败")
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "新邮箱"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => $setup.email = $event),
+                class: "form-input",
+                type: "email",
+                maxlength: 255,
+                placeholder: "请输入新邮箱地址",
+                "placeholder-class": "form-placeholder"
+              },
+              null,
+              512
+              /* NEED_PATCH */
+            ), [
+              [
+                vue.vModelText,
+                $setup.email,
+                void 0,
+                { trim: true }
+              ]
             ])
           ]),
-          $setup.importResult.errors && $setup.importResult.errors.length ? (vue.openBlock(), vue.createElementBlock("view", {
-            key: 0,
-            class: "result-errors"
-          }, [
-            (vue.openBlock(true), vue.createElementBlock(
-              vue.Fragment,
+          vue.createElementVNode("view", { class: "form-item" }, [
+            vue.createElementVNode("text", { class: "form-label" }, "验证码"),
+            vue.withDirectives(vue.createElementVNode(
+              "input",
+              {
+                "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => $setup.code = $event),
+                class: "form-input",
+                type: "number",
+                maxlength: 6,
+                placeholder: "6 位邮箱验证码",
+                "placeholder-class": "form-placeholder"
+              },
               null,
-              vue.renderList($setup.importResult.errors, (error2, index2) => {
-                return vue.openBlock(), vue.createElementBlock(
-                  "text",
-                  {
-                    key: index2,
-                    class: "result-error"
-                  },
-                  vue.toDisplayString(error2),
-                  1
-                  /* TEXT */
-                );
-              }),
-              128
-              /* KEYED_FRAGMENT */
-            ))
-          ])) : vue.createCommentVNode("v-if", true)
-        ])) : vue.createCommentVNode("v-if", true)
+              512
+              /* NEED_PATCH */
+            ), [
+              [vue.vModelText, $setup.code]
+            ]),
+            vue.createElementVNode("button", {
+              class: "send-button",
+              disabled: $setup.countdown > 0 || $setup.sendingCode,
+              onClick: $setup.sendCode
+            }, vue.toDisplayString($setup.codeButtonText), 9, ["disabled"])
+          ]),
+          vue.createElementVNode("button", {
+            class: "primary-button confirm",
+            loading: $setup.saving,
+            onClick: $setup.submit
+          }, "确认绑定", 8, ["loading"]),
+          vue.createElementVNode("text", { class: "form-tip" }, "绑定需要通过新邮箱的验证码校验；邮箱可用于登录和找回密码。")
+        ])
       ],
       6
       /* CLASS, STYLE */
     );
   }
-  const PagesProfileImportExport = /* @__PURE__ */ _export_sfc(_sfc_main$28, [["render", _sfc_render$27], ["__scopeId", "data-v-93ef2ab7"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/import-export.vue"]]);
+  const PagesProfileBindEmail = /* @__PURE__ */ _export_sfc(_sfc_main$28, [["render", _sfc_render$27], ["__scopeId", "data-v-fcd054f2"], ["__file", "D:/code/mechiBookkeeping/frontend/src/pages/profile/bind-email.vue"]]);
   __definePage("pages/auth/login", PagesAuthLogin);
   __definePage("pages/auth/register", PagesAuthRegister);
+  __definePage("pages/auth/forgot-password", PagesAuthForgotPassword);
+  __definePage("pages/auth/reset-password", PagesAuthResetPassword);
   __definePage("pages/ledger/index", PagesLedgerIndex);
   __definePage("pages/ledger/expense-statistics", PagesLedgerExpenseStatistics);
   __definePage("pages/ledger/category-transactions", PagesLedgerCategoryTransactions);
   __definePage("pages/ledger/transaction-form", PagesLedgerTransactionForm);
   __definePage("pages/ledger/categories", PagesLedgerCategories);
+  __definePage("pages/ledger/budget", PagesLedgerBudget);
+  __definePage("pages/ledger/monthly-report", PagesLedgerMonthlyReport);
+  __definePage("pages/ledger/monthly-report-detail", PagesLedgerMonthlyReportDetail);
   __definePage("pages/chat/index", PagesChatIndex);
   __definePage("pages/profile/index", PagesProfileIndex);
   __definePage("pages/profile/theme-settings", PagesProfileThemeSettings);
   __definePage("pages/profile/info", PagesProfileInfo);
-  __definePage("pages/profile/import-export", PagesProfileImportExport);
+  __definePage("pages/profile/change-password", PagesProfileChangePassword);
+  __definePage("pages/profile/account-security", PagesProfileAccountSecurity);
+  __definePage("pages/profile/verify-old-email", PagesProfileVerifyOldEmail);
+  __definePage("pages/profile/bind-email", PagesProfileBindEmail);
   const _sfc_main$27 = {
     props: {
       modelValue: {
@@ -48821,7 +51627,7 @@ ${e2}</tr>
       return titleMapCache;
     titleMapCache = {};
     try {
-      const raw = '{"pages/auth/login":"登录","pages/auth/register":"注册","pages/ledger/index":"账本","pages/ledger/expense-statistics":"费用统计","pages/ledger/category-transactions":"分类流水","pages/ledger/transaction-form":"新增流水","pages/ledger/categories":"收支分类","pages/chat/index":"AI 助手","pages/profile/index":"我的","pages/profile/theme-settings":"主题外观","pages/profile/info":"个人信息","pages/profile/import-export":"导入导出"}';
+      const raw = '{"pages/auth/login":"登录","pages/auth/register":"注册","pages/auth/forgot-password":"找回密码","pages/auth/reset-password":"设置新密码","pages/ledger/index":"账本","pages/ledger/expense-statistics":"费用统计","pages/ledger/category-transactions":"分类流水","pages/ledger/transaction-form":"新增流水","pages/ledger/categories":"收支分类","pages/ledger/budget":"预算管理","pages/ledger/monthly-report":"月度账单","pages/ledger/monthly-report-detail":"账单详情","pages/chat/index":"AI 助手","pages/profile/index":"我的","pages/profile/theme-settings":"主题外观","pages/profile/info":"个人信息","pages/profile/change-password":"修改密码","pages/profile/account-security":"账号安全","pages/profile/verify-old-email":"验证原邮箱","pages/profile/bind-email":"绑定邮箱"}';
       if (typeof raw !== "string" || !raw)
         ;
       const parsed = JSON.parse(raw);

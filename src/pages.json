@@ -13,7 +13,7 @@
     { "path": "pages/ledger/index", "style": { "navigationBarTitleText": "账本", "navigationStyle": "custom" } },
     { "path": "pages/ledger/expense-statistics", "style": { "navigationBarTitleText": "费用统计", "navigationStyle": "custom" } },
     { "path": "pages/ledger/category-transactions", "style": { "navigationBarTitleText": "分类流水" } },
-    { "path": "pages/ledger/transaction-form", "style": { "navigationBarTitleText": "新增流水", "navigationStyle": "custom", "app-plus": { "adjustPan": true }, "mp-weixin": { "disableScroll": true } } },
+    { "path": "pages/ledger/transaction-form", "style": { "navigationBarTitleText": "新增流水", "navigationStyle": "custom", "disableScroll": true, "app-plus": { "softinputMode": "nothing", "softinputNavBar": "none", "bounce": "none" }, "mp-weixin": { "disableScroll": true } } },
     { "path": "pages/ledger/categories", "style": { "navigationBarTitleText": "收支分类" } },
     { "path": "pages/ledger/budget", "style": { "navigationBarTitleText": "预算管理" } },
     { "path": "pages/ledger/monthly-report", "style": { "navigationBarTitleText": "月度账单" } },

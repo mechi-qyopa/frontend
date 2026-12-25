@@ -82,6 +82,9 @@
         }
       }
     },
+    "compatible": {
+      "ignoreVersion": true
+    },
     "statusbar": {
       "immersed": "supportedDevice",
       "style": "dark",

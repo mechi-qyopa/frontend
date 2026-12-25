@@ -199,6 +199,10 @@ function uploadImage(filePath, retried = false) {
   })
 }
 
+function definedQuery(query = {}) {
+  return Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined && value !== null && value !== ''))
+}
+
 export const appApi = {
   login: (data) => request({ url: '/api/v1/app/login', method: 'POST', data, retryOnUnauthorized: false }),
   logout: () => request({ url: '/api/v1/app/logout', method: 'POST' }),
@@ -222,9 +226,15 @@ export const appApi = {
   listMonthlyReports: () => request({ url: '/api/v1/app/bookkeeping/reports', unwrapResult: true }),
   getMonthlyReport: (id) => request({ url: `/api/v1/app/bookkeeping/reports/${id}`, unwrapResult: true }),
 
-  listTransactions: (range) => request({ url: '/api/v1/app/bookkeeping/transactions', data: range, unwrapResult: true }),
+  listTransactions: (query) => request({ url: '/api/v1/app/bookkeeping/transactions', data: definedQuery(query), unwrapResult: true }),
+  getExpenseStatistics: (range) => request({ url: '/api/v1/app/bookkeeping/transactions/expense-statistics', data: range, unwrapResult: true }),
+  listRecentCategories: (limit = 8) => request({ url: '/api/v1/app/bookkeeping/transactions/recent-categories', data: { limit }, unwrapResult: true }),
+  listRecentNotes: () => request({ url: '/api/v1/app/bookkeeping/transactions/recent-notes', unwrapResult: true }),
   getTransaction: (id) => request({ url: `/api/v1/app/bookkeeping/transactions/${id}`, unwrapResult: true }),
   getSummary: (range) => request({ url: '/api/v1/app/bookkeeping/transactions/summary', data: range, unwrapResult: true }),
+  listTransactionTemplates: () => request({ url: '/api/v1/app/bookkeeping/templates', unwrapResult: true }),
+  createTransactionTemplate: (data) => request({ url: '/api/v1/app/bookkeeping/templates', method: 'POST', data, unwrapResult: true }),
+  deleteTransactionTemplate: (id) => request({ url: `/api/v1/app/bookkeeping/templates/${id}`, method: 'DELETE', unwrapResult: true }),
   getTransactionActivityStats: () => request({ url: '/api/v1/app/bookkeeping/transactions/activity-stats', unwrapResult: true }),
   createTransaction: (data) => request({ url: '/api/v1/app/bookkeeping/transactions', method: 'POST', data, unwrapResult: true }),
   updateTransaction: (id, data) => request({ url: `/api/v1/app/bookkeeping/transactions/${id}`, method: 'PATCH', data, unwrapResult: true }),

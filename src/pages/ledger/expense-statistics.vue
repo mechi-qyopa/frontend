@@ -18,11 +18,14 @@
         <view class="summary-side"><text>{{ trendUnitLabel }}均支出</text><text>¥ {{ formatAmount(averageExpense) }}</text></view>
         <image v-if="mascots" class="summary-avatar" :src="mascots.shock" mode="aspectFit" />
       </view>
-      <view v-if="periodType === 'MONTH' && monthBudget" class="budget-progress press" role="button" aria-label="查看预算" @click="goBudget">
-        <view class="budget-texts"><text>预算 ¥{{ formatAmount(monthBudget.amount) }}</text><text :class="{ over: monthBudget.usagePercent > 100 }">已用 {{ monthBudget.usagePercent }}%</text></view>
-        <view class="budget-track"><view class="budget-fill" :class="monthBudget.usagePercent > 100 ? 'over' : monthBudget.usagePercent >= 80 ? 'warn' : ''" :style="{ width: `${Math.min(100, monthBudget.usagePercent)}%` }" /></view>
+      <view v-if="periodType === 'MONTH'" class="budget-slot">
+        <view v-if="monthBudget" class="budget-progress press" role="button" aria-label="查看预算" @click="goBudget">
+          <view class="budget-texts"><text>预算 ¥{{ formatAmount(monthBudget.amount) }}</text><text :class="{ over: monthBudget.usagePercent > 100 }">已用 {{ monthBudget.usagePercent }}%</text></view>
+          <view class="budget-track"><view class="budget-fill" :class="monthBudget.usagePercent > 100 ? 'over' : monthBudget.usagePercent >= 80 ? 'warn' : ''" :style="{ width: `${Math.min(100, monthBudget.usagePercent)}%` }" /></view>
+        </view>
+        <view v-else-if="budgetReady" class="budget-empty press" role="button" aria-label="设置预算" @click="goBudget"><text>本月还没设预算，去设置 ›</text></view>
+        <view v-else class="budget-placeholder" />
       </view>
-      <view v-else-if="periodType === 'MONTH' && !budgetLoading" class="budget-empty press" role="button" aria-label="设置预算" @click="goBudget"><text>本月还没设预算，去设置 ›</text></view>
     </view>
 
     <view class="card trend-card">
@@ -53,8 +56,8 @@
     <custom-tab-bar />
   </view>
 
-  <view v-if="pickerVisible" :key="themeStore.id" class="picker-mask" :style="themeStore.cssVariables" @click.self="closePicker">
-    <view class="date-picker">
+  <view v-if="pickerVisible" :key="themeStore.id" class="picker-mask" :style="themeStore.cssVariables" @click="closePicker">
+    <view class="date-picker" @click.stop>
       <view class="picker-handle" />
       <view class="picker-tabs"><text v-for="item in pickerModes" :key="item.value" :class="['picker-tab', { active: pickerMode === item.value }]" @click="pickerMode = item.value">{{ item.label }}</text></view>
       <view class="picker-nav"><text class="nav-button" @click="previousPicker">‹</text><text class="picker-heading">{{ pickerHeading }}</text><text class="nav-button" @click="nextPicker">›</text></view>
@@ -76,18 +79,17 @@ import CustomTabBar from '../../custom-tab-bar/index.vue'
 
 const range = reactive(monthRange())
 const budgets = ref([])
-const budgetLoading = ref(false)
+const budgetReady = ref(false)
 const monthBudget = computed(() => (periodType.value === 'MONTH'
   ? budgets.value.find((budget) => budget.budgetMonth === range.startDate.slice(0, 7)) || null
   : null))
 async function loadBudgets() {
-  budgetLoading.value = true
   try {
     budgets.value = await appApi.listBudgets()
   } catch {
     // 预算加载失败不打扰统计主视图
   } finally {
-    budgetLoading.value = false
+    budgetReady.value = true
   }
 }
 function goBudget() { uni.navigateTo({ url: '/pages/ledger/budget' }) }
@@ -206,9 +208,9 @@ async function load() {
   const currentRequest = ++requestId
   loading.value = true
   try {
-    const [categories, transactions] = await Promise.all([appApi.listCategories(), appApi.listTransactions(range)])
+    const stats = await appApi.getExpenseStatistics(range)
     if (currentRequest !== requestId) return
-    const result = aggregateExpenses(transactions, categories, range, periodType.value)
+    const result = buildExpenseView(stats, range, periodType.value)
     trendData.value = result.trend
     categoryStats.value = result.categories
     expenseTotal.value = result.total
@@ -257,35 +259,34 @@ function goCategoryDetail(item) {
   uni.navigateTo({ url: `/pages/ledger/category-transactions?${params}` })
 }
 
-function aggregateExpenses(transactions, categories, selectedRange, type) {
+function buildExpenseView(stats, selectedRange, type) {
   const trend = createTrendBuckets(selectedRange, type)
   const trendMap = new Map(trend.map(item => [item.key, item]))
-  const categoryNames = new Map(categories.map(item => [`${item.source}:${item.id}`, item.name]))
-  const categoryMap = new Map()
-  let totalCents = 0
-  let count = 0
-  transactions.filter(item => item.transactionType === 'EXPENSE').forEach((item) => {
-    const cents = Math.round(Number(item.amount || 0) * 100)
-    if (cents <= 0) return
-    const trendKey = resolveTrendKey(item.occurredOn, type, selectedRange, trend)
-    const bucket = trendMap.get(trendKey)
+  for (const point of stats?.daily || []) {
+    const day = String(point.day || '')
+    const cents = Math.round(Number(point.total || 0) * 100)
+    if (!day || cents <= 0) continue
+    const bucket = trendMap.get(resolveTrendKey(day, type, selectedRange, trend))
     if (bucket) bucket.cents += cents
-    const categorySource = item.categorySource || 'CUSTOM'
-    const categoryId = categorySource === 'SYSTEM' ? item.systemCategoryId : item.categoryId
-    const key = `${categorySource}:${categoryId || 'unknown'}`
-    const category = categoryMap.get(key) || { key, categorySource, categoryId, name: categoryNames.get(key) || '已删除分类', cents: 0, count: 0 }
-    category.cents += cents
-    category.count += 1
-    categoryMap.set(key, category)
-    totalCents += cents
-    count += 1
-  })
-  const total = totalCents / 100
+  }
+  const totalCents = Math.round(Number(stats?.expenseTotal || 0) * 100)
   return {
     trend: trend.map(item => ({ ...item, amount: item.cents / 100 })),
-    categories: Array.from(categoryMap.values()).sort((a, b) => b.cents - a.cents).map((item, index) => ({ ...item, rank: index + 1, amount: item.cents / 100, percent: totalCents ? item.cents * 100 / totalCents : 0 })),
-    total,
-    count
+    categories: (stats?.categories || []).map((item, index) => {
+      const cents = Math.round(Number(item.total || 0) * 100)
+      return {
+        key: `${item.categorySource}:${item.categoryId}`,
+        categorySource: item.categorySource,
+        categoryId: item.categoryId,
+        name: item.categoryName || '已删除分类',
+        count: Number(item.transactionCount || 0),
+        rank: index + 1,
+        amount: cents / 100,
+        percent: totalCents ? cents * 100 / totalCents : 0
+      }
+    }),
+    total: totalCents / 100,
+    count: Number(stats?.expenseCount || 0)
   }
 }
 function resolveTrendKey(occurredOn, type, selectedRange, trend) {
@@ -390,14 +391,16 @@ function pieColor(index) { return pieColors.value[index % pieColors.value.length
 .summary-side text:first-child { color: rgba(255, 255, 255, .72); font-size: var(--font-caption); }
 .summary-side text:last-child { margin-top: 12rpx; font-size: 28rpx; font-weight: 600; font-variant-numeric: tabular-nums; }
 .summary-avatar { width: 88rpx; height: 88rpx; margin-left: 8rpx; padding: 8rpx; box-sizing: border-box; border-radius: 50%; background: rgba(255, 255, 255, .92); flex-shrink: 0; box-shadow: 0 4rpx 14rpx rgba(93, 58, 21, .2); }
-.budget-progress { width: 100%; margin-top: 20rpx; }
-.budget-texts { display: flex; justify-content: space-between; margin-bottom: 10rpx; color: rgba(255, 255, 255, .92); font-size: 22rpx; }
+.budget-slot { height: 64rpx; margin-top: 20rpx; }
+.budget-progress { display: flex; flex-direction: column; justify-content: space-between; width: 100%; height: 100%; }
+.budget-texts { display: flex; justify-content: space-between; color: rgba(255, 255, 255, .92); font-size: 22rpx; line-height: 32rpx; }
 .budget-texts .over { color: #ffd9d9; font-weight: 600; }
 .budget-track { height: 12rpx; border-radius: 999rpx; background: rgba(255, 255, 255, .28); overflow: hidden; }
-.budget-fill { height: 100%; border-radius: 999rpx; background: #fff; transition: width .3s ease; }
+.budget-fill { height: 100%; border-radius: 999rpx; background: #fff; }
 .budget-fill.warn { background: #fbbf24; }
 .budget-fill.over { background: #fecaca; }
-.budget-empty { width: 100%; margin-top: 20rpx; padding: 14rpx 0; border-radius: 999rpx; background: rgba(255, 255, 255, .18); color: rgba(255, 255, 255, .92); font-size: 22rpx; text-align: center; }
+.budget-empty { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; border-radius: 999rpx; background: rgba(255, 255, 255, .18); color: rgba(255, 255, 255, .92); font-size: 22rpx; }
+.budget-placeholder { width: 100%; height: 100%; border-radius: 999rpx; background: rgba(255, 255, 255, .12); }
 
 /* 卡片头 */
 .card-header { display: flex; align-items: flex-start; justify-content: space-between; }
