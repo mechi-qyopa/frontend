@@ -49,7 +49,7 @@
     <view v-if="noteKeyboardOpen" class="keyboard-mask" @touchmove.stop.prevent @click="dismissKeyboard" />
     <view class="entry-panel" :class="{ 'above-keyboard': noteKeyboardOpen }" :style="entryPanelStyle">
       <scroll-view v-if="recentNotesVisible" scroll-x class="recent-note-scroll" :show-scrollbar="false">
-        <view class="recent-note-row">
+        <view class="recent-note-row" @mousedown.prevent>
           <view v-for="note in visibleRecentNotes" :key="note" :class="['recent-note-chip', { selected: form.note === note }]" role="button" :aria-label="`使用备注 ${note}`" @click.stop="applyRecentNote(note)">
             <text>{{ note }}</text>
           </view>
@@ -91,12 +91,12 @@
         <view class="calendar-handle" />
         <text class="calendar-title">存为模板</text>
         <input v-model.trim="templateName" class="template-name" placeholder="模板名称，例如早餐" maxlength="32" :adjust-position="false" @focus="onTemplateFocus" @blur="onTemplateBlur" />
-        <view class="remember-row" @click="rememberAmount = !rememberAmount">
+        <view class="remember-row" @mousedown.prevent @click="rememberAmount = !rememberAmount">
           <text :class="['remember-box', { checked: rememberAmount }]">{{ rememberAmount ? '✓' : '' }}</text>
           <text>记住当前金额</text>
         </view>
         <text class="template-hint">不记金额时，下次仍手动输入</text>
-        <view class="save-actions">
+        <view class="save-actions" @mousedown.prevent>
           <text @click="closeSaveTemplate">取消</text>
           <text class="save-confirm" @click="saveTemplate">{{ savingTemplate ? '保存中' : '保存' }}</text>
         </view>
@@ -123,7 +123,6 @@ const categories = ref([])
 const recent = ref({ expense: [], income: [] })
 const recentNotes = ref([])
 const noteFocused = ref(false)
-const noteOpening = ref(false)
 const noteKeyboardOpen = ref(false)
 const templateFocused = ref(false)
 const lockedPageHeight = ref(0)
@@ -242,7 +241,7 @@ const keyboardLift = computed(() => {
   return keyboardHeight.value
 })
 const entryPanelStyle = computed(() => noteKeyboardOpen.value && keyboardLift.value > 0 ? { bottom: `${keyboardLift.value}px` } : {})
-const templateMaskStyle = computed(() => templateFocused.value && keyboardLift.value > 0 ? { paddingBottom: `${keyboardLift.value}px` } : undefined)
+const templateMaskStyle = computed(() => saveVisible.value && keyboardLift.value > 0 ? { paddingBottom: `${keyboardLift.value}px` } : undefined)
 const visibleRecentNotes = computed(() => {
   const seen = new Set()
   const notes = []
@@ -290,7 +289,7 @@ watch(() => {
 if (typeof uni.onKeyboardHeightChange === 'function') {
   keyboardHandler = ({ height }) => {
     const next = Math.max(0, Number(height) || 0)
-    const forNote = noteFocused.value || noteOpening.value || noteKeyboardOpen.value
+    const forNote = noteFocused.value || noteKeyboardOpen.value
     const forTemplate = templateFocused.value
     if (next > 0 && !forNote && !forTemplate) return
     keyboardHeight.value = next
@@ -350,13 +349,13 @@ function scheduleSoftInputLock() {
   softInputTimers.forEach((timer) => clearTimeout(timer))
   // 晚于运行时 blur 后 300ms 的 adjustResize 回写
   softInputTimers = [400].map((delay) => setTimeout(() => {
-    if (noteFocused.value || noteOpening.value || templateFocused.value || keyboardHeight.value > 0) return
+    if (noteFocused.value || templateFocused.value || keyboardHeight.value > 0) return
     lockSoftInput()
   }, delay))
 }
 function onWindowResize() {
   syncWindowHeight()
-  if (noteKeyboardOpen.value || noteOpening.value || keyboardHeight.value > 0 || templateFocused.value) {
+  if (noteKeyboardOpen.value || noteFocused.value || keyboardHeight.value > 0 || templateFocused.value) {
     resetPageScroll()
     return
   }
@@ -369,28 +368,26 @@ function onWindowResize() {
 function closeNoteKeyboard() {
   keyboardHeight.value = 0
   noteKeyboardOpen.value = false
-  noteOpening.value = false
   noteFocused.value = false
   resetPageScroll()
 }
 function goBack() { uni.navigateBack({ delta: 1, fail: () => uni.switchTab({ url: '/pages/ledger/index' }) }) }
 function dismissKeyboard() {
   noteFocused.value = false
-  noteOpening.value = false
   if (typeof uni.hideKeyboard === 'function') uni.hideKeyboard()
 }
 function onNoteFocus() {
   if (noteBlurTimer) clearTimeout(noteBlurTimer)
   softInputTimers.forEach((timer) => clearTimeout(timer))
-  noteOpening.value = true
   noteFocused.value = true
   if (keyboardHeight.value > 0) noteKeyboardOpen.value = true
 }
 function onNoteBlur() {
+  noteFocused.value = false
   if (noteBlurTimer) clearTimeout(noteBlurTimer)
   // 点最近备注会先 blur。留一点时间让点击落到备注上；没有重新聚焦就收起遮罩，避免高度事件丢失时蒙层卡住。
   noteBlurTimer = setTimeout(() => {
-    if (noteFocused.value || noteOpening.value) return
+    if (noteFocused.value) return
     noteKeyboardOpen.value = false
     if (!templateFocused.value) keyboardHeight.value = 0
     resetPageScroll()
@@ -398,26 +395,20 @@ function onNoteBlur() {
   scheduleSoftInputLock()
 }
 function openNoteInput() {
-  noteOpening.value = true
-  noteFocused.value = false
-  nextTick(() => { noteFocused.value = true })
+  noteFocused.value = true
 }
 function onTemplateFocus() { templateFocused.value = true }
 function onTemplateBlur() {
   templateFocused.value = false
   setTimeout(() => {
-    if (!templateFocused.value && !noteFocused.value && !noteOpening.value) keyboardHeight.value = 0
+    if (!templateFocused.value && !noteFocused.value) keyboardHeight.value = 0
   }, 280)
   scheduleSoftInputLock()
 }
 function applyRecentNote(note) {
-  if (noteBlurTimer) clearTimeout(noteBlurTimer)
-  softInputTimers.forEach((timer) => clearTimeout(timer))
   form.note = form.note === note ? '' : note
-  noteOpening.value = true
-  noteKeyboardOpen.value = true
-  noteFocused.value = false
-  nextTick(() => { noteFocused.value = true })
+  // 仅在原生输入框已经失焦时恢复焦点，避免键盘收起再弹出。
+  if (!noteFocused.value) openNoteInput()
 }
 function normalizeRecentNotes(data) {
   if (!Array.isArray(data)) return []
@@ -503,7 +494,7 @@ function applyTemplate(tpl) {
     form.categorySource = null
     uni.showToast({ title: '分类已停用，请重新选择', icon: 'none' })
   }
-  if (tpl.amount !== null && tpl.amount !== undefined && tpl.amount !== '') amountExpression.value = Number(tpl.amount).toFixed(2)
+  amountExpression.value = tpl.amount == null || tpl.amount === '' ? '' : Number(tpl.amount).toFixed(2)
   const index = filteredCategories.value.findIndex(item => isSelectedCategory(item))
   currentCategoryPage.value = index >= 0 ? Math.floor(index / CATEGORY_PAGE_SIZE) : 0
 }
@@ -513,7 +504,12 @@ function openSaveTemplate() {
   rememberAmount.value = false
   saveVisible.value = true
 }
-function closeSaveTemplate() { saveVisible.value = false }
+function closeSaveTemplate() {
+  saveVisible.value = false
+  templateFocused.value = false
+  keyboardHeight.value = 0
+  if (typeof uni.hideKeyboard === 'function') uni.hideKeyboard()
+}
 async function saveTemplate() {
   if (savingTemplate.value) return
   const name = templateName.value.trim()
@@ -526,7 +522,7 @@ async function saveTemplate() {
   }
   savingTemplate.value = true
   try {
-    await appApi.createTransactionTemplate({
+    const saved = await appApi.createTransactionTemplate({
       name,
       transactionType: form.transactionType,
       categorySource: form.categorySource,
@@ -534,8 +530,8 @@ async function saveTemplate() {
       note: form.note || null,
       amount
     })
-    templates.value = await appApi.listTransactionTemplates()
-    saveVisible.value = false
+    templates.value.unshift(saved)
+    closeSaveTemplate()
     uni.showToast({ title: '已保存模板', icon: 'success' })
   } catch (error) { showRequestError(error) } finally { savingTemplate.value = false }
 }
